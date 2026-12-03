@@ -305,3 +305,12 @@ select.input { -webkit-appearance: none; appearance: none; padding-right: 28px;
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
 }
+
+/* Widget setup */
+.urlbox { margin-top: 10px; padding: 10px 12px; border-radius: 12px; background: var(--surface-2); font-size: 12px; color: var(--text-2); word-break: break-all; -webkit-user-select: all; user-select: all; }
+.urlbox code { font-family: ui-monospace, Menlo, monospace; }
+.howto { margin-top: 12px; border-top: 1px solid var(--line); padding-top: 10px; }
+.howto summary { font-weight: 600; color: var(--accent); cursor: pointer; padding: 4px 0; }
+.howto ol { margin: 8px 0 0; padding-left: 20px; font-size: 14px; color: var(--text-2); }
+.howto li { margin-bottom: 8px; }
+.howto b { color: var(--text); font-weight: 600; }

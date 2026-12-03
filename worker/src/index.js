@@ -43,8 +43,15 @@ function cleanState(body, prev = {}) {
     goal: Math.max(250, Number(body.goal) || prev.goal || 2000),
     total: Math.max(0, Number(body.total) || 0),
     day: typeof body.day === 'string' ? body.day : prev.day,
-    lastDrink: Number(body.lastDrink) || prev.lastDrink || 0,
+    lastDrink: Math.max(Number(body.lastDrink) || 0, prev.lastDrink || 0),
     lastNotified: prev.lastNotified || 0,
+    drinks: Array.isArray(body.drinks)
+      ? body.drinks.slice(0, 40).map((d) => ({
+          id: String(d.id).slice(0, 40), emoji: String(d.emoji || '💧').slice(0, 8),
+          name: String(d.name || '').slice(0, 30), factor: Math.min(2, Math.max(0, Number(d.factor) || 0)),
+        }))
+      : prev.drinks || [],
+    pending: prev.pending || [],
   };
 }
 
@@ -95,10 +102,47 @@ async function notify(env, id, u, msg) {
   const res = await sendPush(u.sub, payload, env);
   if (res.status === 404 || res.status === 410) {
     // Subscription is gone (app removed or permission revoked).
-    await env.KV.delete(`user:${id}`);
+    delete u.sub;
+    u.reminders = { ...(u.reminders || {}), enabled: false };
+    await env.KV.put(`user:${id}`, JSON.stringify(u));
     return { ok: false, gone: true, status: res.status };
   }
   return { ok: res.ok, status: res.status, text: res.ok ? '' : await res.text() };
+}
+
+const text = (t, status = 200) => new Response(t, { status, headers: { 'content-type': 'text/plain; charset=utf-8' } });
+const fmtMl = (n) => Math.round(n).toLocaleString('uk-UA');
+
+// GET /add?id=…&ml=250&drink=water  → records a drink, replies with a short line for the Shortcuts notification.
+// GET /today?id=…                    → today's progress.
+async function widget(url, env) {
+  const id = url.searchParams.get('id');
+  if (!validId(id)) return text('Невірне посилання віджета. Скопіюйте його ще раз у застосунку.', 400);
+  const key = `user:${id}`;
+  const u = await env.KV.get(key, 'json');
+  if (!u) return text('Відкрийте застосунок «Вода» один раз з інтернетом, а потім спробуйте знову.', 404);
+  const now = Date.now();
+  const { day } = localParts(now, u.tz || 'Europe/Kyiv');
+  if (u.day !== day) { u.day = day; u.total = 0; }
+  const goal = u.goal || 2000;
+  const progress = () => `${fmtMl(u.total)} з ${fmtMl(goal)} мл (${Math.round((u.total / goal) * 100)}%)`;
+
+  if (url.pathname === '/today') {
+    return text(u.total >= goal ? `🎉 Мету виконано: ${progress()}` : `💧 Сьогодні ${progress()}. Залишилось ${fmtMl(goal - u.total)} мл.`);
+  }
+
+  const ml = Math.round(Number(url.searchParams.get('ml')));
+  if (!(ml > 0 && ml <= 5000)) return text('Невірний обʼєм.', 400);
+  const drinkId = url.searchParams.get('drink') || 'water';
+  const d = (u.drinks || []).find((x) => x.id === drinkId) || { id: drinkId, emoji: '💧', name: 'Вода', factor: 1 };
+  const entry = { id: 'w' + now.toString(36) + Math.random().toString(36).slice(2, 6), ts: now, drink: d.id, ml, factor: d.factor };
+  const before = u.total;
+  u.pending = [...(u.pending || []), entry].slice(-100);
+  u.total += ml * d.factor;
+  u.lastDrink = now;
+  await env.KV.put(key, JSON.stringify(u));
+  const done = before < goal && u.total >= goal;
+  return text(`${d.emoji} +${fmtMl(ml)} мл ${d.name ? '(' + d.name.toLowerCase() + ')' : ''}\n${done ? '🎉 Мету виконано! ' : ''}Сьогодні ${progress()}`);
 }
 
 export default {
@@ -110,6 +154,9 @@ export default {
     try {
       if (url.pathname === '/vapid' && req.method === 'GET') {
         return json({ key: env.VAPID_PUBLIC }, 200, h);
+      }
+      if (req.method === 'GET' && (url.pathname === '/add' || url.pathname === '/today')) {
+        return widget(url, env);
       }
       if (req.method !== 'POST') return json({ error: 'not found' }, 404, h);
       const body = await req.json().catch(() => ({}));
@@ -129,16 +176,37 @@ export default {
       }
 
       if (url.pathname === '/state') {
-        if (!prev) return json({ ok: false, error: 'not subscribed' }, 200, h);
-        const u = cleanState(body, prev);
+        const u = cleanState(body, prev || {});
+        // Entries added from the widget that the app hasn't pulled yet are not in its total.
+        if (prev && prev.day === u.day) {
+          const unseen = (prev.pending || []).reduce((s, e) => s + e.ml * e.factor, 0);
+          u.total += unseen;
+        }
         // Skip the KV write when nothing meaningful changed (free plan: 1000 writes/day).
         const same = JSON.stringify({ ...u, lastNotified: 0 }) === JSON.stringify({ ...prev, lastNotified: 0 });
         if (!same) await env.KV.put(key, JSON.stringify(u));
-        return json({ ok: true }, 200, h);
+        return json({ ok: true, subscribed: !!u.sub }, 200, h);
       }
 
       if (url.pathname === '/unsubscribe') {
-        await env.KV.delete(key);
+        if (prev) {
+          delete prev.sub;
+          prev.reminders = { ...(prev.reminders || {}), enabled: false };
+          await env.KV.put(key, JSON.stringify(prev));
+        }
+        return json({ ok: true }, 200, h);
+      }
+
+      // Widget entries waiting to be imported by the app.
+      if (url.pathname === '/pending') {
+        return json({ entries: (prev && prev.pending) || [] }, 200, h);
+      }
+      if (url.pathname === '/ack') {
+        const ids = new Set(Array.isArray(body.ids) ? body.ids : []);
+        if (prev && prev.pending && prev.pending.some((e) => ids.has(e.id))) {
+          prev.pending = prev.pending.filter((e) => !ids.has(e.id));
+          await env.KV.put(key, JSON.stringify(prev));
+        }
         return json({ ok: true }, 200, h);
       }
 

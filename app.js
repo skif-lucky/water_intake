@@ -4,7 +4,7 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.1.0';
+const APP_VERSION = '1.2.0';
 
 // Reminder server (Cloudflare Worker) and its public VAPID key.
 const REMINDER_API = 'https://water-reminders.skif-lucky.workers.dev';
@@ -650,6 +650,8 @@ function renderSettings() {
       ${pushStatusHTML()}
     </section>
 
+    ${widgetCardHTML()}
+
     <section class="card">
       <h2>Оформлення</h2>
       <div class="seg" style="margin:0">
@@ -922,6 +924,9 @@ function bind(root) {
   const rem = (key, get) => (e) => { state.settings.reminders[key] = get(e.target); save(); };
   on('remOn', 'change', (e) => (e.target.checked ? enableReminders(e.target) : disableReminders()));
   on('remTest', 'click', testReminder);
+  on('wDrink', 'change', updateWidgetUrl);
+  on('wMl', 'change', updateWidgetUrl);
+  $$('[data-copy]', root).forEach((b) => b.onclick = () => copyText($(`#${b.dataset.copy}`).textContent));
   on('remStart', 'change', rem('start', (t) => t.value || '08:00'));
   on('remEnd', 'change', rem('end', (t) => t.value || '22:00'));
   on('remInt', 'change', rem('interval', (t) => Number(t.value)));
@@ -973,6 +978,7 @@ function syncPayload() {
     id: deviceId(),
     tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Kyiv',
     reminders: state.settings.reminders,
+    drinks: state.drinks.map(({ id, emoji, name, factor }) => ({ id, emoji, name, factor })),
     goal: goal(),
     total: Math.round(dayTotal(tk)),
     day: tk,
@@ -990,12 +996,11 @@ async function api(path, body) {
 
 let syncTimer, lastSynced = '';
 function scheduleSync() {
-  if (!pushOn()) return;
   clearTimeout(syncTimer);
   syncTimer = setTimeout(syncNow, 1200);
 }
 async function syncNow() {
-  if (!pushOn()) return;
+  if (!navigator.onLine) return;
   const body = syncPayload();
   const sig = JSON.stringify(body);
   if (sig === lastSynced) return;
@@ -1003,8 +1008,33 @@ async function syncNow() {
     const r = await api('/state', body);
     lastSynced = sig;
     // The server forgot us (e.g. subscription expired) — resubscribe silently if permission is still granted.
-    if (r && r.ok === false && Notification.permission === 'granted') await subscribe();
+    if (pushOn() && r && r.subscribed === false && 'Notification' in window && Notification.permission === 'granted') await subscribe();
   } catch (e) { /* offline — will retry on next change or app open */ }
+}
+
+// Import drinks recorded from the home-screen widget (Shortcuts -> reminder server).
+let pulling = false;
+async function pullPending() {
+  if (pulling || !navigator.onLine) return;
+  pulling = true;
+  try {
+    const { entries = [] } = await api('/pending', { id: deviceId() });
+    if (entries.length) {
+      const have = new Set(state.entries.map((e) => e.id));
+      const fresh = entries.filter((e) => e && e.id && !have.has(e.id) && e.ml > 0 && e.ts > 0)
+        .map((e) => ({ id: e.id, ts: e.ts, drink: e.drink, ml: e.ml, factor: e.factor ?? 1 }));
+      if (fresh.length) {
+        state.entries.push(...fresh);
+        try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+        render();
+        const ml = fresh.reduce((a, e) => a + e.ml, 0);
+        toast(`📲 З віджета: ${fresh.length} ${plural(fresh.length, 'запис', 'записи', 'записів')}, ${fmt(ml)} мл`);
+      }
+      await api('/ack', { id: deviceId(), ids: entries.map((e) => e.id) });
+    }
+  } catch (e) { /* offline */ }
+  pulling = false;
+  syncNow();
 }
 
 function urlB64ToUint8(str) {
@@ -1065,6 +1095,65 @@ async function testReminder() {
   } catch (e) { toast('Немає зв\'язку з сервером'); }
 }
 
+/* ---------- Widget (Shortcuts) ---------- */
+const widgetAddUrl = (ml, drink) => `${REMINDER_API}/add?id=${deviceId()}&ml=${ml}&drink=${encodeURIComponent(drink)}`;
+const widgetTodayUrl = () => `${REMINDER_API}/today?id=${deviceId()}`;
+
+function widgetCardHTML() {
+  const sel = state.drinks[0];
+  const vols = [...new Set([...state.settings.quick, 100, 200, 250, 300, 500, 750, 1000])].sort((a, b) => a - b);
+  return `
+    <section class="card">
+      <h2>Віджет на головному екрані</h2>
+      <p class="hint" style="margin:0 0 10px">Кнопки для швидкого запису без відкривання застосунку — через стандартний застосунок iPhone «Команди». Записи підтягнуться, коли ви відкриєте «Воду».</p>
+      <div class="field">
+        <label class="lbl" for="wDrink">Напій</label>
+        <select id="wDrink" class="input">${state.drinks.map((d) => `<option value="${d.id}">${d.emoji} ${esc(d.name)}</option>`).join('')}</select>
+      </div>
+      <div class="field">
+        <label class="lbl" for="wMl">Об'єм</label>
+        <select id="wMl" class="input">${vols.map((v) => `<option value="${v}" ${v === 250 ? 'selected' : ''}>${fmt(v)} мл</option>`).join('')}</select>
+      </div>
+      <div class="urlbox"><code id="wUrl">${esc(widgetAddUrl(250, sel.id))}</code></div>
+      <div class="btn-row"><button class="btn primary" data-copy="wUrl">📋 Скопіювати посилання</button></div>
+      <details class="howto">
+        <summary>Як створити кнопку (2 хв)</summary>
+        <ol>
+          <li>Скопіюйте посилання вище.</li>
+          <li>Відкрийте застосунок <b>«Команди»</b> → вкладка <b>«Команди»</b> → <b>＋</b> угорі праворуч.</li>
+          <li>У пошуку дій введіть <b>«Отримати вміст URL»</b> і виберіть цю дію.</li>
+          <li>Натисніть на синє слово <b>URL</b> у дії та вставте посилання.</li>
+          <li>Знову в пошуку дій введіть <b>«Показати сповіщення»</b> і додайте дію. Натисніть на текст «Привіт, світе!», зітріть його та виберіть змінну <b>«Вміст URL»</b> над клавіатурою.</li>
+          <li>Угорі натисніть на назву команди → <b>«Перейменувати»</b>, наприклад «💧 250 мл». Там же можна вибрати значок і колір. Натисніть <b>«Готово»</b>.</li>
+          <li>Повторіть для інших напоїв чи об'ємів (наприклад, «☕ Кава 250»).</li>
+          <li>На головному екрані утримуйте палець на порожньому місці → <b>«Редагувати»</b> → <b>«Додати віджет»</b> → <b>«Команди»</b> → середній розмір вміщує 4 кнопки → <b>«Додати віджет»</b>. Натисніть на віджет у режимі редагування, щоб вибрати, які команди показувати.</li>
+        </ol>
+        <p class="hint">Команду можна запускати й голосом: «Привіт, Siri, 💧 250 мл» — назва команди стає фразою.</p>
+      </details>
+      <div class="field" style="margin-top:6px">
+        <span class="lbl">Кнопка «Скільки випито?»<small>показує прогрес за сьогодні — зробіть так само, як вище</small></span>
+      </div>
+      <div class="urlbox"><code id="wToday">${esc(widgetTodayUrl())}</code></div>
+      <div class="btn-row"><button class="btn" data-copy="wToday">📋 Скопіювати</button></div>
+      <p class="hint">⚠️ Посилання особисті — не діліться ними. На телефоні дружини посилання інші: їх треба копіювати в застосунку на її телефоні.</p>
+    </section>`;
+}
+
+function updateWidgetUrl() {
+  const el = $('#wUrl');
+  if (el) el.textContent = widgetAddUrl($('#wMl').value, $('#wDrink').value);
+}
+
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); toast('Скопійовано'); }
+  catch (e) {
+    const ta = document.createElement('textarea');
+    ta.value = t; document.body.appendChild(ta); ta.select();
+    try { document.execCommand('copy'); toast('Скопійовано'); } catch (err) { toast('Не вдалося скопіювати'); }
+    document.body.removeChild(ta);
+  }
+}
+
 function pushStatusHTML() {
   const r = state.settings.reminders;
   if (!isStandalone()) {
@@ -1102,9 +1191,9 @@ render();
 
 // Refresh "today" when the app returns to the foreground (e.g. the next morning).
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') { render(); syncNow(); }
+  if (document.visibilityState === 'visible') { render(); pullPending(); }
 });
-if (pushOn()) setTimeout(syncNow, 1500);
+setTimeout(pullPending, 800);
 setInterval(() => { if (tab === 'today' && document.visibilityState === 'visible' && $('#sheet').hidden) render(); }, 60000);
 
 if ('serviceWorker' in navigator) {
