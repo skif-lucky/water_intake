@@ -1,0 +1,943 @@
+'use strict';
+
+/* ============================================================
+   Storage
+   ============================================================ */
+const KEY = 'water.v1';
+const APP_VERSION = '1.0.0';
+
+const DEFAULT_DRINKS = [
+  { id: 'water',   emoji: '💧', name: 'Вода',        factor: 1.0 },
+  { id: 'tea',     emoji: '🍵', name: 'Чай',         factor: 0.9 },
+  { id: 'coffee',  emoji: '☕', name: 'Кава',        factor: 0.8 },
+  { id: 'milk',    emoji: '🥛', name: 'Молоко',      factor: 0.9 },
+  { id: 'juice',   emoji: '🧃', name: 'Сік',         factor: 0.85 },
+  { id: 'soda',    emoji: '🥤', name: 'Газований',   factor: 0.8 },
+  { id: 'compote', emoji: '🍹', name: 'Компот',      factor: 0.9 },
+  { id: 'soup',    emoji: '🍲', name: 'Суп',         factor: 0.8 },
+];
+
+const DEFAULT_STATE = () => ({
+  version: 1,
+  settings: {
+    goal: 2000,
+    goalAuto: false,
+    weight: 70,
+    activity: 'low',
+    hot: false,
+    quick: [150, 250, 330, 500],
+    theme: 'auto',
+    lastDrink: 'water',
+    reminders: { enabled: false, start: '08:00', end: '22:00', interval: 90, smart: true },
+  },
+  drinks: DEFAULT_DRINKS.map((d) => ({ ...d })),
+  entries: [],
+});
+
+function load() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(KEY));
+    if (!raw || !Array.isArray(raw.entries)) return DEFAULT_STATE();
+    const base = DEFAULT_STATE();
+    return {
+      ...base, ...raw,
+      settings: { ...base.settings, ...raw.settings, reminders: { ...base.settings.reminders, ...(raw.settings || {}).reminders } },
+      drinks: Array.isArray(raw.drinks) && raw.drinks.length ? raw.drinks : base.drinks,
+    };
+  } catch (e) {
+    return DEFAULT_STATE();
+  }
+}
+
+let state = load();
+
+function save() {
+  try { localStorage.setItem(KEY, JSON.stringify(state)); }
+  catch (e) { toast('Не вдалося зберегти дані'); }
+}
+
+/* ============================================================
+   Helpers
+   ============================================================ */
+const $ = (sel, root = document) => root.querySelector(sel);
+const $$ = (sel, root = document) => [...root.querySelectorAll(sel)];
+const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const fmt = (n) => Math.round(n).toLocaleString('uk-UA');
+const pad = (n) => String(n).padStart(2, '0');
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+
+const dayKey = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+const parseDay = (k) => { const [y, m, d] = k.split('-').map(Number); return new Date(y, m - 1, d); };
+const addDays = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+const todayKey = () => dayKey(new Date());
+const timeStr = (ts) => { const d = new Date(ts); return `${pad(d.getHours())}:${pad(d.getMinutes())}`; };
+
+const MONTHS_GEN = ['січня', 'лютого', 'березня', 'квітня', 'травня', 'червня', 'липня', 'серпня', 'вересня', 'жовтня', 'листопада', 'грудня'];
+const WEEKDAYS = ['неділя', 'понеділок', 'вівторок', 'середа', 'четвер', "п'ятниця", 'субота'];
+const WD_SHORT = ['Нд', 'Пн', 'Вт', 'Ср', 'Чт', 'Пт', 'Сб'];
+
+function dayTitle(k) {
+  const d = parseDay(k);
+  const t = todayKey();
+  if (k === t) return 'Сьогодні';
+  if (k === dayKey(addDays(new Date(), -1))) return 'Вчора';
+  return `${d.getDate()} ${MONTHS_GEN[d.getMonth()]}`;
+}
+function daySub(k) {
+  const d = parseDay(k);
+  const sameYear = d.getFullYear() === new Date().getFullYear();
+  return `${WEEKDAYS[d.getDay()]}${['Сьогодні', 'Вчора'].includes(dayTitle(k)) ? `, ${d.getDate()} ${MONTHS_GEN[d.getMonth()]}` : ''}${sameYear ? '' : ` ${d.getFullYear()}`}`;
+}
+
+function ago(ts) {
+  const min = Math.round((Date.now() - ts) / 60000);
+  if (min < 1) return 'щойно';
+  if (min < 60) return `${min} хв тому`;
+  const h = Math.floor(min / 60), m = min % 60;
+  return m ? `${h} год ${m} хв тому` : `${h} год тому`;
+}
+
+const drinkById = (id) => state.drinks.find((d) => d.id === id) || { id, emoji: '💧', name: 'Напій', factor: 1 };
+const effective = (e) => e.ml * (e.factor ?? 1);
+const pct = (f) => `${Math.round(f * 100)}%`;
+
+function entriesOn(k) {
+  return state.entries.filter((e) => dayKey(new Date(e.ts)) === k).sort((a, b) => b.ts - a.ts);
+}
+function totalsByDay() {
+  const m = new Map();
+  for (const e of state.entries) {
+    const k = dayKey(new Date(e.ts));
+    m.set(k, (m.get(k) || 0) + effective(e));
+  }
+  return m;
+}
+const goal = () => Math.max(250, Number(state.settings.goal) || 2000);
+
+function calcNorm({ weight, activity, hot }) {
+  const base = clamp(Number(weight) || 70, 30, 200) * 30;
+  const act = { low: 0, medium: 350, high: 700 }[activity] || 0;
+  const heat = hot ? 500 : 0;
+  return Math.round((base + act + heat) / 50) * 50;
+}
+
+/* ============================================================
+   Theme
+   ============================================================ */
+function applyTheme() {
+  const t = state.settings.theme;
+  if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+  else delete document.documentElement.dataset.theme;
+  const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
+  $('meta[name="theme-color"]').setAttribute('content', bg || '#0b1220');
+}
+matchMedia('(prefers-color-scheme: light)').addEventListener('change', applyTheme);
+
+/* ============================================================
+   Toast
+   ============================================================ */
+let toastTimer;
+function toast(msg, action) {
+  const el = $('#toast');
+  el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ''}`;
+  el.hidden = false;
+  requestAnimationFrame(() => el.classList.add('show'));
+  if (action) el.querySelector('button').onclick = () => { action.run(); hideToast(); };
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(hideToast, action ? 4500 : 2200);
+}
+function hideToast() {
+  const el = $('#toast');
+  el.classList.remove('show');
+  setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 250);
+}
+
+/* ============================================================
+   Entries
+   ============================================================ */
+function addEntry(ml, drinkId, ts = Date.now(), silent = false) {
+  ml = Math.round(Number(ml));
+  if (!(ml > 0)) return;
+  const d = drinkById(drinkId);
+  const before = dayTotal(dayKey(new Date(ts)));
+  const entry = { id: uid(), ts, drink: d.id, ml, factor: d.factor };
+  state.entries.push(entry);
+  state.settings.lastDrink = d.id;
+  save();
+  if (navigator.vibrate) navigator.vibrate(10);
+  render();
+  if (silent) return;
+  const after = before + effective(entry);
+  const reached = dayKey(new Date(ts)) === todayKey() && before < goal() && after >= goal();
+  toast(reached ? '🎉 Денну мету виконано!' : `${d.emoji} +${fmt(ml)} мл`, {
+    label: 'Скасувати',
+    run: () => { state.entries = state.entries.filter((e) => e.id !== entry.id); save(); render(); },
+  });
+}
+function dayTotal(k) {
+  return entriesOn(k).reduce((s, e) => s + effective(e), 0);
+}
+
+/* ============================================================
+   Router
+   ============================================================ */
+let tab = 'today';
+let historyDay = todayKey();
+let statsRange = 7;
+const TITLES = { today: 'Сьогодні', history: 'Історія', stats: 'Статистика', settings: 'Налаштування' };
+
+$$('.tabbar button').forEach((b) => b.addEventListener('click', () => {
+  if (tab === b.dataset.tab) { window.scrollTo({ top: 0, behavior: 'smooth' }); return; }
+  tab = b.dataset.tab;
+  if (tab === 'history') historyDay = todayKey();
+  render();
+  window.scrollTo(0, 0);
+}));
+
+function render() {
+  $$('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === tab));
+  $('#title').textContent = TITLES[tab];
+  const view = $('#view');
+  if (tab === 'today') view.innerHTML = renderToday();
+  if (tab === 'history') view.innerHTML = renderHistory();
+  if (tab === 'stats') view.innerHTML = renderStats();
+  if (tab === 'settings') view.innerHTML = renderSettings();
+  bind(view);
+  if (tab === 'stats') drawChart();
+}
+
+/* ============================================================
+   Shared fragments
+   ============================================================ */
+function ringHTML(total, size = 220) {
+  const g = goal();
+  const f = total / g;
+  const r = 92, c = 2 * Math.PI * r;
+  const off = c * (1 - clamp(f, 0, 1));
+  const done = f >= 1;
+  return `
+    <div class="ring" style="width:${size}px;height:${size}px">
+      <svg viewBox="0 0 220 220" aria-hidden="true">
+        <circle class="track" cx="110" cy="110" r="${r}" fill="none" stroke-width="16"/>
+        <circle class="bar ${done ? 'done' : ''}" cx="110" cy="110" r="${r}" fill="none" stroke-width="16"
+          stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${total > 0 ? off : c}"/>
+      </svg>
+      <div class="ring-center">
+        <div class="ring-value tnum">${fmt(total)}</div>
+        <div class="ring-unit">з ${fmt(g)} мл</div>
+        <div class="ring-pct ${done ? 'done' : ''} tnum">${done ? '✓ ' : ''}${Math.round(f * 100)}%</div>
+      </div>
+    </div>`;
+}
+
+function entryListHTML(list) {
+  if (!list.length) return `<div class="empty"><span class="big">🫗</span>Записів ще немає</div>`;
+  return `<ul class="list">${list.map((e) => {
+    const d = drinkById(e.drink);
+    const f = e.factor ?? 1;
+    return `<li><button class="entry" data-edit="${e.id}">
+      <span class="emoji">${d.emoji}</span>
+      <span class="main"><span class="name">${esc(d.name)}</span><br><span class="meta tnum">${timeStr(e.ts)}</span></span>
+      <span class="ml tnum">${fmt(e.ml)} мл${f !== 1 ? `<small>≈ ${fmt(effective(e))} мл води</small>` : ''}</span>
+    </button></li>`;
+  }).join('')}</ul>`;
+}
+
+function drinkChipsHTML(selected, attr = 'data-drink') {
+  return `<div class="chips">${state.drinks.map((d) => `
+    <button class="chip ${d.id === selected ? 'active' : ''}" ${attr}="${d.id}">${d.emoji} ${esc(d.name)}${d.factor !== 1 ? ` <span class="f">${pct(d.factor)}</span>` : ''}</button>`).join('')}</div>`;
+}
+
+/* ============================================================
+   Today
+   ============================================================ */
+function renderToday() {
+  const k = todayKey();
+  const list = entriesOn(k);
+  const total = list.reduce((s, e) => s + effective(e), 0);
+  const left = goal() - total;
+  const sel = state.drinks.some((d) => d.id === state.settings.lastDrink) ? state.settings.lastDrink : state.drinks[0].id;
+  const last = list[0];
+  let sub;
+  if (left > 0) sub = `Залишилось <b class="tnum">${fmt(left)} мл</b>`;
+  else sub = `<b>Мету виконано!</b> Чудова робота 💪`;
+  if (last) sub += `<br><span class="small">Останній раз — ${ago(last.ts)}</span>`;
+
+  return `
+    <section class="card hero">
+      ${ringHTML(total)}
+      <div class="hero-sub">${sub}</div>
+    </section>
+
+    <section class="card">
+      <h2>Додати</h2>
+      ${drinkChipsHTML(sel)}
+      <div class="quick">
+        ${state.settings.quick.map((ml) => `<button data-quick="${ml}" class="tnum">${fmt(ml)}<small>мл</small></button>`).join('')}
+      </div>
+      <div class="btn-row"><button class="btn" data-action="custom">＋ Інший об'єм або час</button></div>
+    </section>
+
+    <section class="card">
+      <h2>Записи сьогодні <span class="aside tnum">${list.length ? `${list.length} шт.` : ''}</span></h2>
+      ${entryListHTML(list)}
+    </section>`;
+}
+
+/* ============================================================
+   History
+   ============================================================ */
+function renderHistory() {
+  const k = historyDay;
+  const list = entriesOn(k);
+  const total = list.reduce((s, e) => s + effective(e), 0);
+  const f = total / goal();
+  const isToday = k === todayKey();
+
+  const totals = totalsByDay();
+  const recent = [];
+  for (let i = 0; i < 30; i++) {
+    const dk = dayKey(addDays(new Date(), -i));
+    if (i === 0 || totals.has(dk)) recent.push(dk);
+  }
+
+  return `
+    <div class="daynav">
+      <button class="iconbtn" data-day="-1" aria-label="Попередній день">‹</button>
+      <div class="label">${dayTitle(k)}<small>${daySub(k)}</small></div>
+      <button class="iconbtn" data-day="1" aria-label="Наступний день" ${isToday ? 'disabled' : ''}>›</button>
+    </div>
+
+    <section class="card">
+      <h2>Підсумок</h2>
+      <div style="display:flex;justify-content:space-between;align-items:baseline">
+        <div style="font-size:28px;font-weight:750" class="tnum">${fmt(total)} <span class="muted" style="font-size:15px;font-weight:500">/ ${fmt(goal())} мл</span></div>
+        <div class="tnum" style="font-weight:650;color:${f >= 1 ? 'var(--good)' : 'var(--accent)'}">${Math.round(f * 100)}%</div>
+      </div>
+      <div class="meter"><i class="${f >= 1 ? 'done' : ''}" style="width:${clamp(f, 0, 1) * 100}%"></i></div>
+    </section>
+
+    <section class="card">
+      <h2>Записи</h2>
+      ${entryListHTML(list)}
+      <div class="btn-row"><button class="btn" data-action="custom-day">＋ Додати запис за цей день</button></div>
+    </section>
+
+    <section class="card days">
+      <h2>Останні 30 днів</h2>
+      <ul class="list">${recent.map((dk) => {
+        const t = totals.get(dk) || 0;
+        const ff = t / goal();
+        return `<li><button class="day" data-goto="${dk}">
+          <span class="d">${dayTitle(dk)} <span class="muted small">${WD_SHORT[parseDay(dk).getDay()]}</span></span>
+          <span class="v tnum ${ff >= 1 ? 'ok' : ''}">${fmt(t)} мл</span>
+          <span class="meter"><i class="${ff >= 1 ? 'done' : ''}" style="width:${clamp(ff, 0, 1) * 100}%"></i></span>
+        </button></li>`;
+      }).join('')}</ul>
+    </section>`;
+}
+
+/* ============================================================
+   Stats
+   ============================================================ */
+function statsData(days) {
+  const totals = totalsByDay();
+  const g = goal();
+  const today = new Date();
+  const series = [];
+  for (let i = days - 1; i >= 0; i--) {
+    const d = addDays(today, -i);
+    const k = dayKey(d);
+    series.push({ k, d, v: totals.get(k) || 0 });
+  }
+  // first day the app was used — don't count days before that in averages
+  const firstTs = state.entries.reduce((m, e) => Math.min(m, e.ts), Infinity);
+  const firstKey = isFinite(firstTs) ? dayKey(new Date(firstTs)) : todayKey();
+  const tk = todayKey();
+  const counted = series.filter((s) => s.k >= firstKey && s.k !== tk);
+  const avg = counted.length ? counted.reduce((a, s) => a + s.v, 0) / counted.length : (totals.get(tk) || 0);
+  const metIn = series.filter((s) => s.k >= firstKey && s.v >= g).length;
+  const activeDays = series.filter((s) => s.k >= firstKey).length;
+
+  // streaks (over all history)
+  let cur = 0;
+  let d = new Date();
+  if ((totals.get(tk) || 0) < g) d = addDays(d, -1); // today still in progress
+  while ((totals.get(dayKey(d)) || 0) >= g) { cur++; d = addDays(d, -1); }
+  let best = 0, run = 0;
+  if (isFinite(firstTs)) {
+    for (let x = parseDay(firstKey); dayKey(x) <= tk; x = addDays(x, 1)) {
+      if ((totals.get(dayKey(x)) || 0) >= g) { run++; best = Math.max(best, run); } else run = 0;
+    }
+  }
+
+  // by drink within range
+  const startKey = series[0].k;
+  const byDrink = new Map();
+  let rangeMl = 0;
+  for (const e of state.entries) {
+    const k = dayKey(new Date(e.ts));
+    if (k < startKey) continue;
+    byDrink.set(e.drink, (byDrink.get(e.drink) || 0) + e.ml);
+    rangeMl += e.ml;
+  }
+
+  // by hour within range
+  const hours = new Array(24).fill(0);
+  for (const e of state.entries) {
+    if (dayKey(new Date(e.ts)) < startKey) continue;
+    hours[new Date(e.ts).getHours()] += effective(e);
+  }
+
+  return { series, avg, metIn, activeDays, cur, best, byDrink, rangeMl, hours, countedDays: counted.length };
+}
+
+let chartSel = null;
+
+function renderStats() {
+  const s = statsData(statsRange);
+  const top = [...s.byDrink.entries()].sort((a, b) => b[1] - a[1]);
+  const maxDrink = top.length ? top[0][1] : 1;
+  const peakHour = s.hours.indexOf(Math.max(...s.hours));
+  const hasData = state.entries.length > 0;
+
+  return `
+    <div class="seg">
+      <button data-range="7" class="${statsRange === 7 ? 'active' : ''}">7 днів</button>
+      <button data-range="30" class="${statsRange === 30 ? 'active' : ''}">30 днів</button>
+      <button data-range="90" class="${statsRange === 90 ? 'active' : ''}">90 днів</button>
+    </div>
+
+    <div class="tiles">
+      <div class="tile"><div class="k">Середнє на день</div><div class="v tnum">${fmt(s.avg)} <small>мл</small></div><div class="s">${s.countedDays ? 'без урахування сьогодні' : 'поки лише сьогодні'}</div></div>
+      <div class="tile"><div class="k">Мету виконано</div><div class="v tnum">${s.metIn} <small>з ${s.activeDays} дн.</small></div><div class="s">за обраний період</div></div>
+      <div class="tile"><div class="k">Поточна серія</div><div class="v tnum">${s.cur} <small>${plural(s.cur, 'день', 'дні', 'днів')}</small></div><div class="s">${s.cur ? '🔥 так тримати' : 'виконайте мету сьогодні'}</div></div>
+      <div class="tile"><div class="k">Найкраща серія</div><div class="v tnum">${s.best} <small>${plural(s.best, 'день', 'дні', 'днів')}</small></div><div class="s">за весь час</div></div>
+    </div>
+
+    <section class="card">
+      <h2>Випито за день, мл</h2>
+      <div class="chart" id="chart"></div>
+      <div class="legend">
+        <span><i style="background:var(--accent)"></i>мету виконано</span>
+        <span><i style="background:var(--accent-weak)"></i>менше мети</span>
+        <span><i class="dash"></i>мета ${fmt(goal())} мл</span>
+      </div>
+      <p class="hint">Торкніться стовпчика, щоб побачити значення.</p>
+    </section>
+
+    <section class="card bars">
+      <h2>Напої <span class="aside">фактичний об'єм</span></h2>
+      ${top.length ? top.map(([id, ml]) => {
+        const d = drinkById(id);
+        return `<div class="row"><span>${d.emoji} ${esc(d.name)}</span><span class="v tnum">${fmt(ml)} мл · ${Math.round(ml / s.rangeMl * 100)}%</span>
+          <span class="meter"><i style="width:${ml / maxDrink * 100}%"></i></span></div>`;
+      }).join('') : `<div class="empty">Немає даних за цей період</div>`}
+    </section>
+
+    ${hasData && s.hours.some((h) => h > 0) ? `
+    <section class="card">
+      <h2>Коли ви п'єте найбільше</h2>
+      <div class="hours" id="hours"></div>
+      <p class="hint">Найактивніша година: <b style="color:var(--text)">${pad(peakHour)}:00–${pad((peakHour + 1) % 24)}:00</b></p>
+    </section>` : ''}`;
+}
+
+function plural(n, one, few, many) {
+  const m10 = n % 10, m100 = n % 100;
+  if (m10 === 1 && m100 !== 11) return one;
+  if (m10 >= 2 && m10 <= 4 && (m100 < 12 || m100 > 14)) return few;
+  return many;
+}
+
+function niceMax(v) {
+  const step = v > 3000 ? 1000 : 500;
+  return Math.ceil(v / step) * step;
+}
+
+function drawChart() {
+  const host = $('#chart');
+  if (!host) return;
+  const s = statsData(statsRange);
+  const g = goal();
+  const W = host.clientWidth || 320, H = 180;
+  const padL = 34, padR = 4, padT = 10, padB = 22;
+  const n = s.series.length;
+  const maxV = niceMax(Math.max(g * 1.1, ...s.series.map((x) => x.v)));
+  const y = (v) => padT + (H - padT - padB) * (1 - v / maxV);
+  const slot = (W - padL - padR) / n;
+  const gap = n > 40 ? 1 : 2;
+  const bw = Math.max(1, slot - gap);
+  const rr = Math.min(4, bw / 2);
+  const step = maxV > 3000 ? 1000 : 500;
+
+  let grid = '';
+  for (let v = 0; v <= maxV; v += step) {
+    grid += `<line class="grid" x1="${padL}" x2="${W - padR}" y1="${y(v)}" y2="${y(v)}"/>`;
+    grid += `<text class="axis tnum" x="${padL - 6}" y="${y(v) + 4}" text-anchor="end">${v >= 1000 ? (v / 1000).toLocaleString('uk-UA') + 'л' : v}</text>`;
+  }
+
+  const labelEvery = n <= 7 ? 1 : n <= 31 ? 5 : 15;
+  let bars = '', labels = '', hits = '';
+  s.series.forEach((p, i) => {
+    const x = padL + i * slot + gap / 2;
+    const top = y(p.v), base = y(0);
+    const h = base - top;
+    if (p.v > 0) {
+      const r = Math.min(rr, h);
+      bars += `<path class="b ${p.v >= g ? '' : 'low'} ${chartSel === p.k ? 'sel' : ''}" d="M${x},${base} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${base} Z"/>`;
+    }
+    const showLabel = n <= 7 || (n - 1 - i) % labelEvery === 0;
+    if (showLabel) {
+      const txt = n <= 7 ? WD_SHORT[p.d.getDay()] : `${p.d.getDate()}.${pad(p.d.getMonth() + 1)}`;
+      labels += `<text class="axis" x="${x + bw / 2}" y="${H - 4}" text-anchor="middle">${txt}</text>`;
+    }
+    hits += `<rect class="hit" data-k="${p.k}" x="${padL + i * slot}" y="${padT}" width="${slot}" height="${H - padT}"/>`;
+  });
+
+  host.innerHTML = `<svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Випито за день">
+    ${grid}
+    <line class="goal" x1="${padL}" x2="${W - padR}" y1="${y(g)}" y2="${y(g)}"/>
+    ${bars}${labels}${hits}
+  </svg>`;
+
+  const sel = s.series.find((p) => p.k === chartSel);
+  if (sel) {
+    const i = s.series.indexOf(sel);
+    const cx = padL + i * slot + slot / 2;
+    const tip = document.createElement('div');
+    tip.className = 'tip tnum';
+    tip.innerHTML = `${fmt(sel.v)} мл<small>${dayTitle(sel.k)}, ${WD_SHORT[sel.d.getDay()]}</small>`;
+    tip.style.left = `${clamp(cx, 50, W - 50)}px`;
+    tip.style.top = `${Math.max(y(sel.v) - 8, 40)}px`;
+    host.appendChild(tip);
+  }
+
+  $$('.hit', host).forEach((r) => r.addEventListener('click', () => {
+    chartSel = chartSel === r.dataset.k ? null : r.dataset.k;
+    drawChart();
+  }));
+
+  drawHours(s.hours);
+}
+
+function drawHours(hours) {
+  const host = $('#hours');
+  if (!host) return;
+  const W = host.clientWidth || 320, H = 90, padB = 18, padT = 4;
+  const max = Math.max(...hours, 1);
+  const slot = W / 24, bw = slot - 2;
+  let out = '';
+  hours.forEach((v, h) => {
+    const x = h * slot + 1;
+    const bh = (H - padB - padT) * (v / max);
+    if (v > 0) {
+      const r = Math.min(3, bh, bw / 2);
+      const top = H - padB - bh, base = H - padB;
+      out += `<path class="b" d="M${x},${base} V${top + r} Q${x},${top} ${x + r},${top} H${x + bw - r} Q${x + bw},${top} ${x + bw},${top + r} V${base} Z"><title>${pad(h)}:00 — ${fmt(v)} мл</title></path>`;
+    }
+    if (h % 6 === 0) out += `<text class="axis" x="${x}" y="${H - 4}">${pad(h)}:00</text>`;
+  });
+  host.innerHTML = `<div class="chart"><svg viewBox="0 0 ${W} ${H}" height="${H}" role="img" aria-label="Розподіл за годинами"><line class="grid" x1="0" x2="${W}" y1="${H - padB}" y2="${H - padB}"/>${out}</svg></div>`;
+}
+
+let resizeT;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => tab === 'stats' && drawChart(), 150); });
+
+/* ============================================================
+   Settings
+   ============================================================ */
+function renderSettings() {
+  const st = state.settings;
+  const r = st.reminders;
+  const norm = calcNorm(st);
+  return `
+    <section class="card">
+      <h2>Денна мета</h2>
+      <div class="field">
+        <label for="goal" class="lbl">Мета, мл</label>
+        <input id="goal" class="input num tnum" type="number" inputmode="numeric" min="250" step="50" value="${goal()}" ${st.goalAuto ? 'disabled' : ''}>
+      </div>
+      <div class="field">
+        <span class="lbl">Розраховувати автоматично<small>за вагою та активністю</small></span>
+        <label class="switch"><input type="checkbox" id="goalAuto" ${st.goalAuto ? 'checked' : ''}><span></span></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Розрахунок норми</h2>
+      <div class="field">
+        <label for="weight" class="lbl">Вага, кг</label>
+        <input id="weight" class="input num tnum" type="number" inputmode="decimal" min="30" max="200" value="${st.weight}">
+      </div>
+      <div class="field">
+        <label for="activity" class="lbl">Фізична активність</label>
+        <select id="activity" class="input">
+          <option value="low" ${st.activity === 'low' ? 'selected' : ''}>Низька</option>
+          <option value="medium" ${st.activity === 'medium' ? 'selected' : ''}>Середня (30–60 хв)</option>
+          <option value="high" ${st.activity === 'high' ? 'selected' : ''}>Висока (1 год+)</option>
+        </select>
+      </div>
+      <div class="field">
+        <span class="lbl">Спекотна погода<small>+500 мл</small></span>
+        <label class="switch"><input type="checkbox" id="hot" ${st.hot ? 'checked' : ''}><span></span></label>
+      </div>
+      <div class="calc-result">
+        <span>Рекомендовано:<br><b class="tnum" id="norm">${fmt(norm)} мл</b></span>
+        ${st.goalAuto ? '<span class="small muted">використовується як мета</span>' : `<button class="btn primary" data-action="use-norm">Зробити метою</button>`}
+      </div>
+      <p class="hint">30 мл на кг ваги + додатково за активність і спеку. Це орієнтир, а не медична порада.</p>
+    </section>
+
+    <section class="card">
+      <h2>Кнопки швидкого запису, мл</h2>
+      <div class="quick-edit">
+        ${st.quick.map((v, i) => `<input class="input tnum" type="number" inputmode="numeric" min="10" step="10" data-qi="${i}" value="${v}">`).join('')}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Напої та коефіцієнти</h2>
+      <ul class="list">${state.drinks.map((d) => `
+        <li><button class="drink-row" data-drink-edit="${d.id}">
+          <span class="emoji">${d.emoji}</span><span class="name">${esc(d.name)}</span>
+          <span class="f tnum">${pct(d.factor)}</span><span class="chev">›</span>
+        </button></li>`).join('')}</ul>
+      <div class="btn-row"><button class="btn" data-action="drink-new">＋ Додати напій</button></div>
+      <p class="hint">Коефіцієнт — яка частка об'єму зараховується як вода. Наприклад, 250 мл кави з 80% = 200 мл.</p>
+    </section>
+
+    <section class="card">
+      <h2>Нагадування</h2>
+      <div class="field">
+        <span class="lbl">Нагадувати пити воду</span>
+        <label class="switch"><input type="checkbox" id="remOn" ${r.enabled ? 'checked' : ''}><span></span></label>
+      </div>
+      <div class="field">
+        <span class="lbl">Активні години</span>
+        <span style="display:flex;gap:6px;align-items:center">
+          <input id="remStart" class="input tnum" type="time" value="${r.start}"> – <input id="remEnd" class="input tnum" type="time" value="${r.end}">
+        </span>
+      </div>
+      <div class="field">
+        <label for="remInt" class="lbl">Інтервал</label>
+        <select id="remInt" class="input">
+          ${[30, 45, 60, 90, 120, 150, 180].map((m) => `<option value="${m}" ${r.interval === m ? 'selected' : ''}>${m < 60 ? `${m} хв` : `${m / 60} год`.replace('.5', ',5')}</option>`).join('')}
+        </select>
+      </div>
+      <div class="field">
+        <span class="lbl">Розумні нагадування<small>не турбувати, якщо ви нещодавно пили або мету виконано</small></span>
+        <label class="switch"><input type="checkbox" id="remSmart" ${r.smart ? 'checked' : ''}><span></span></label>
+      </div>
+      <div class="note">🛠️ <span>Налаштування вже зберігаються. Самі сповіщення запрацюють, коли ми підключимо сервер нагадувань (наступний етап).</span></div>
+    </section>
+
+    <section class="card">
+      <h2>Оформлення</h2>
+      <div class="seg" style="margin:0">
+        ${[['auto', 'Як у системі'], ['dark', 'Темна'], ['light', 'Світла']].map(([v, l]) => `<button data-theme-set="${v}" class="${st.theme === v ? 'active' : ''}">${l}</button>`).join('')}
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Дані</h2>
+      <p class="hint" style="margin:0 0 10px">Усі записи зберігаються лише на цьому телефоні. Робіть резервну копію час від часу.</p>
+      <div class="btn-row"><button class="btn" data-action="export-json">⬇︎ Резервна копія</button><button class="btn" data-action="import-json">⬆︎ Відновити</button></div>
+      <div class="btn-row"><button class="btn" data-action="export-csv">📄 Експорт у CSV</button></div>
+      <div class="btn-row"><button class="btn danger" data-action="reset">Видалити всі дані</button></div>
+      <input type="file" id="importFile" accept="application/json,.json" hidden>
+    </section>
+
+    <div class="footer">Вода · версія ${APP_VERSION}</div>`;
+}
+
+function updateGoalFromNorm() {
+  if (state.settings.goalAuto) state.settings.goal = calcNorm(state.settings);
+}
+
+/* ============================================================
+   Bottom sheet
+   ============================================================ */
+function openSheet(html, onBind) {
+  const sheet = $('#sheet'), back = $('#sheet-backdrop');
+  sheet.innerHTML = `<div class="grab"></div>${html}`;
+  sheet.hidden = false; back.hidden = false;
+  requestAnimationFrame(() => { sheet.classList.add('open'); back.classList.add('open'); });
+  back.onclick = closeSheet;
+  onBind && onBind(sheet);
+}
+function closeSheet() {
+  const sheet = $('#sheet'), back = $('#sheet-backdrop');
+  sheet.classList.remove('open'); back.classList.remove('open');
+  setTimeout(() => { sheet.hidden = true; back.hidden = true; sheet.innerHTML = ''; }, 300);
+}
+
+// Swipe the sheet down to close.
+(() => {
+  const sheet = $('#sheet');
+  let y0 = null, dy = 0;
+  sheet.addEventListener('touchstart', (e) => {
+    if (sheet.scrollTop > 0 || e.target.closest('input,select,textarea')) return;
+    y0 = e.touches[0].clientY; dy = 0;
+  }, { passive: true });
+  sheet.addEventListener('touchmove', (e) => {
+    if (y0 === null) return;
+    dy = Math.max(0, e.touches[0].clientY - y0);
+    sheet.style.transition = 'none';
+    sheet.style.transform = `translateY(${dy}px)`;
+  }, { passive: true });
+  sheet.addEventListener('touchend', () => {
+    if (y0 === null) return;
+    sheet.style.transition = ''; sheet.style.transform = '';
+    if (dy > 90) closeSheet();
+    y0 = null;
+  });
+})();
+
+function entrySheet({ entry = null, day = todayKey() } = {}) {
+  const isEdit = !!entry;
+  let drink = entry ? entry.drink : (state.drinks.some((d) => d.id === state.settings.lastDrink) ? state.settings.lastDrink : state.drinks[0].id);
+  const now = new Date();
+  let dateVal = entry ? dayKey(new Date(entry.ts)) : day;
+  const timeVal = entry ? timeStr(entry.ts) : (day === todayKey() ? `${pad(now.getHours())}:${pad(now.getMinutes())}` : '12:00');
+  const ml = entry ? entry.ml : 250;
+
+  openSheet(`
+    <h3>${isEdit ? 'Редагувати запис' : 'Новий запис'}</h3>
+    <div class="group"><div class="lbl">Напій</div><div id="sDrinks">${drinkChipsHTML(drink, 'data-sdrink')}</div></div>
+    <div class="group">
+      <div class="lbl">Об'єм, мл</div>
+      <div class="stepper">
+        <button class="iconbtn" data-step="-50" aria-label="Менше">−</button>
+        <input id="sMl" class="input tnum" type="number" inputmode="numeric" min="1" step="10" value="${ml}">
+        <button class="iconbtn" data-step="50" aria-label="Більше">+</button>
+      </div>
+      <div class="presets">${[100, 200, 250, 300, 330, 400, 500, 750, 1000].map((v) => `<button data-preset="${v}" class="tnum">${fmt(v)}</button>`).join('')}</div>
+      <p class="hint" id="sEff"></p>
+    </div>
+    <div class="group">
+      <div class="lbl">Дата і час</div>
+      <div class="row2">
+        <input id="sDate" class="input tnum" type="date" value="${dateVal}" max="${todayKey()}">
+        <input id="sTime" class="input tnum" type="time" value="${timeVal}">
+      </div>
+    </div>
+    <button class="btn primary block" id="sSave">${isEdit ? 'Зберегти' : 'Додати'}</button>
+    ${isEdit ? `<div class="btn-row"><button class="btn danger block" id="sDel">Видалити запис</button></div>` : ''}
+  `, (sh) => {
+    const mlIn = $('#sMl', sh);
+    const updEff = () => {
+      const d = drinkById(drink);
+      const v = Number(mlIn.value) || 0;
+      $('#sEff', sh).textContent = d.factor !== 1 ? `Зарахується як ${fmt(v * d.factor)} мл води (${pct(d.factor)})` : '';
+    };
+    updEff();
+    $$('[data-sdrink]', sh).forEach((b) => b.onclick = () => {
+      drink = b.dataset.sdrink;
+      $$('[data-sdrink]', sh).forEach((x) => x.classList.toggle('active', x === b));
+      updEff();
+    });
+    $$('[data-step]', sh).forEach((b) => b.onclick = () => { mlIn.value = Math.max(10, (Number(mlIn.value) || 0) + Number(b.dataset.step)); updEff(); });
+    $$('[data-preset]', sh).forEach((b) => b.onclick = () => { mlIn.value = b.dataset.preset; updEff(); });
+    mlIn.oninput = updEff;
+
+    $('#sSave', sh).onclick = () => {
+      const v = Math.round(Number(mlIn.value));
+      if (!(v > 0) || v > 5000) { toast('Вкажіть об\'єм від 1 до 5000 мл'); return; }
+      const [y, m, d] = ($('#sDate', sh).value || todayKey()).split('-').map(Number);
+      const [hh, mm] = ($('#sTime', sh).value || '12:00').split(':').map(Number);
+      let ts = new Date(y, m - 1, d, hh, mm).getTime();
+      if (ts > Date.now() + 60000) ts = Date.now();
+      if (isEdit) {
+        const dd = drinkById(drink);
+        Object.assign(entry, { ml: v, ts, factor: drink !== entry.drink ? dd.factor : entry.factor, drink });
+        save(); render(); toast('Збережено');
+      } else {
+        addEntry(v, drink, ts);
+      }
+      closeSheet();
+    };
+    if (isEdit) $('#sDel', sh).onclick = () => {
+      const idx = state.entries.indexOf(entry);
+      state.entries.splice(idx, 1);
+      save(); render(); closeSheet();
+      toast('Запис видалено', { label: 'Повернути', run: () => { state.entries.push(entry); save(); render(); } });
+    };
+  });
+}
+
+const EMOJIS = ['💧', '🫗', '🍵', '☕', '🧋', '🥛', '🧃', '🥤', '🍹', '🍋', '🍲', '🥥', '🍺', '🍷', '⚡', '🫖'];
+
+function drinkSheet(id) {
+  const existing = id ? state.drinks.find((d) => d.id === id) : null;
+  const d = existing ? { ...existing } : { id: uid(), emoji: '🫖', name: '', factor: 1 };
+  openSheet(`
+    <h3>${existing ? 'Напій' : 'Новий напій'}</h3>
+    <div class="group"><div class="lbl">Назва</div><input id="dName" class="input wide" maxlength="24" value="${esc(d.name)}" placeholder="Наприклад, Узвар"></div>
+    <div class="group"><div class="lbl">Значок</div><div class="emoji-pick">${EMOJIS.map((e) => `<button data-emoji="${e}" class="${e === d.emoji ? 'active' : ''}">${e}</button>`).join('')}</div></div>
+    <div class="group">
+      <div class="lbl">Коефіцієнт гідратації: <span id="dFv" class="tnum">${pct(d.factor)}</span></div>
+      <input id="dF" class="range" type="range" min="0" max="120" step="5" value="${Math.round(d.factor * 100)}">
+      <p class="hint">100% — як вода. Нові записи використовуватимуть новий коефіцієнт, старі залишаться без змін.</p>
+    </div>
+    <button class="btn primary block" id="dSave">Зберегти</button>
+    ${existing && state.drinks.length > 1 ? `<div class="btn-row"><button class="btn danger block" id="dDel">Видалити напій</button></div>` : ''}
+  `, (sh) => {
+    $$('[data-emoji]', sh).forEach((b) => b.onclick = () => {
+      d.emoji = b.dataset.emoji;
+      $$('[data-emoji]', sh).forEach((x) => x.classList.toggle('active', x === b));
+    });
+    $('#dF', sh).oninput = (e) => { $('#dFv', sh).textContent = `${e.target.value}%`; };
+    $('#dSave', sh).onclick = () => {
+      d.name = $('#dName', sh).value.trim();
+      if (!d.name) { toast('Вкажіть назву'); return; }
+      d.factor = Number($('#dF', sh).value) / 100;
+      if (existing) Object.assign(existing, d); else state.drinks.push(d);
+      save(); render(); closeSheet();
+    };
+    const del = $('#dDel', sh);
+    if (del) del.onclick = () => {
+      if (!confirm(`Видалити «${d.name}»? Старі записи залишаться.`)) return;
+      state.drinks = state.drinks.filter((x) => x.id !== d.id);
+      save(); render(); closeSheet();
+    };
+  });
+}
+
+/* ============================================================
+   Import / export
+   ============================================================ */
+async function shareOrDownload(name, text, type) {
+  const blob = new Blob([text], { type });
+  const file = new File([blob], name, { type });
+  if (navigator.canShare && navigator.canShare({ files: [file] })) {
+    try { await navigator.share({ files: [file], title: name }); return; }
+    catch (e) { if (e.name === 'AbortError') return; }
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name;
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+}
+
+function exportCSV() {
+  const rows = [['Дата', 'Час', 'Напій', 'Обʼєм, мл', 'Коефіцієнт', 'Як вода, мл']];
+  [...state.entries].sort((a, b) => a.ts - b.ts).forEach((e) => {
+    const d = new Date(e.ts);
+    rows.push([dayKey(d), timeStr(e.ts), drinkById(e.drink).name, e.ml, (e.factor ?? 1).toString().replace('.', ','), Math.round(effective(e))]);
+  });
+  const csv = '﻿' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
+  shareOrDownload(`voda-${todayKey()}.csv`, csv, 'text/csv');
+}
+
+function importJSON(file) {
+  const fr = new FileReader();
+  fr.onload = () => {
+    try {
+      const data = JSON.parse(fr.result);
+      if (!data || !Array.isArray(data.entries)) throw new Error('bad');
+      if (!confirm(`Відновити ${data.entries.length} записів? Поточні дані буде замінено.`)) return;
+      localStorage.setItem(KEY, JSON.stringify(data));
+      state = load();
+      applyTheme(); render();
+      toast('Дані відновлено');
+    } catch (e) { toast('Це не схоже на файл резервної копії'); }
+  };
+  fr.readAsText(file);
+}
+
+/* ============================================================
+   Event binding
+   ============================================================ */
+function bind(root) {
+  $$('[data-quick]', root).forEach((b) => b.onclick = () => {
+    const sel = $('.chip.active[data-drink]', root);
+    addEntry(Number(b.dataset.quick), sel ? sel.dataset.drink : 'water');
+  });
+  $$('[data-drink]', root).forEach((b) => b.onclick = () => {
+    state.settings.lastDrink = b.dataset.drink; save();
+    $$('[data-drink]', root).forEach((x) => x.classList.toggle('active', x === b));
+  });
+  $$('[data-edit]', root).forEach((b) => b.onclick = () => {
+    const e = state.entries.find((x) => x.id === b.dataset.edit);
+    if (e) entrySheet({ entry: e });
+  });
+  $$('[data-day]', root).forEach((b) => b.onclick = () => {
+    const next = dayKey(addDays(parseDay(historyDay), Number(b.dataset.day)));
+    if (next > todayKey()) return;
+    historyDay = next; render();
+  });
+  $$('[data-goto]', root).forEach((b) => b.onclick = () => { historyDay = b.dataset.goto; render(); window.scrollTo({ top: 0, behavior: 'smooth' }); });
+  $$('[data-range]', root).forEach((b) => b.onclick = () => { statsRange = Number(b.dataset.range); chartSel = null; render(); });
+  $$('[data-theme-set]', root).forEach((b) => b.onclick = () => { state.settings.theme = b.dataset.themeSet; save(); applyTheme(); render(); });
+  $$('[data-drink-edit]', root).forEach((b) => b.onclick = () => drinkSheet(b.dataset.drinkEdit));
+  $$('[data-qi]', root).forEach((inp) => inp.onchange = () => {
+    const v = Math.round(Number(inp.value));
+    if (v > 0 && v <= 5000) { state.settings.quick[Number(inp.dataset.qi)] = v; save(); }
+    else inp.value = state.settings.quick[Number(inp.dataset.qi)];
+  });
+
+  const on = (id, ev, fn) => { const el = $(`#${id}`, root); if (el) el.addEventListener(ev, fn); };
+  on('goal', 'change', (e) => {
+    const v = Math.round(Number(e.target.value) / 10) * 10;
+    if (v >= 250 && v <= 10000) { state.settings.goal = v; save(); toast(`Мета: ${fmt(v)} мл`); }
+    else e.target.value = goal();
+  });
+  on('goalAuto', 'change', (e) => { state.settings.goalAuto = e.target.checked; updateGoalFromNorm(); save(); render(); });
+  const normChange = (key, get) => (e) => { state.settings[key] = get(e.target); updateGoalFromNorm(); save(); render(); };
+  on('weight', 'change', normChange('weight', (t) => clamp(Number(t.value) || 70, 30, 200)));
+  on('activity', 'change', normChange('activity', (t) => t.value));
+  on('hot', 'change', normChange('hot', (t) => t.checked));
+  const rem = (key, get) => (e) => { state.settings.reminders[key] = get(e.target); save(); };
+  on('remOn', 'change', rem('enabled', (t) => t.checked));
+  on('remStart', 'change', rem('start', (t) => t.value || '08:00'));
+  on('remEnd', 'change', rem('end', (t) => t.value || '22:00'));
+  on('remInt', 'change', rem('interval', (t) => Number(t.value)));
+  on('remSmart', 'change', rem('smart', (t) => t.checked));
+  on('importFile', 'change', (e) => { if (e.target.files[0]) importJSON(e.target.files[0]); e.target.value = ''; });
+
+  $$('[data-action]', root).forEach((b) => b.onclick = () => {
+    switch (b.dataset.action) {
+      case 'custom': entrySheet(); break;
+      case 'custom-day': entrySheet({ day: historyDay }); break;
+      case 'use-norm': state.settings.goal = calcNorm(state.settings); save(); render(); toast(`Мета: ${fmt(goal())} мл`); break;
+      case 'drink-new': drinkSheet(null); break;
+      case 'export-json': shareOrDownload(`voda-backup-${todayKey()}.json`, JSON.stringify(state, null, 1), 'application/json'); break;
+      case 'import-json': $('#importFile').click(); break;
+      case 'export-csv': exportCSV(); break;
+      case 'reset':
+        if (confirm('Видалити всі записи та налаштування? Цю дію не можна скасувати.')) {
+          state = DEFAULT_STATE(); save(); applyTheme(); render(); toast('Дані видалено');
+        }
+        break;
+    }
+  });
+}
+
+/* ============================================================
+   Startup
+   ============================================================ */
+// Deep link: ?add=250&drink=tea (used by notification actions later).
+(() => {
+  const q = new URLSearchParams(location.search);
+  const add = Number(q.get('add'));
+  if (add > 0 && add <= 5000) {
+    addEntry(add, q.get('drink') || state.settings.lastDrink || 'water');
+  }
+  if (location.search) history.replaceState(null, '', location.pathname);
+})();
+
+applyTheme();
+render();
+
+// Refresh "today" when the app returns to the foreground (e.g. the next morning).
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible') render();
+});
+setInterval(() => { if (tab === 'today' && document.visibilityState === 'visible') render(); }, 60000);
+
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+}
