@@ -160,6 +160,24 @@ export default {
       }
       if (req.method !== 'POST') return json({ error: 'not found' }, 404, h);
       const body = await req.json().catch(() => ({}));
+
+      // Encrypted cloud backup. `key` is a hash derived from the recovery code on the phone;
+      // `blob` is ciphertext — the server never sees the code or the records.
+      if (url.pathname === '/backup' || url.pathname === '/restore') {
+        if (typeof body.key !== 'string' || !/^[0-9a-f]{64}$/.test(body.key)) return json({ error: 'bad key' }, 400, h);
+        const bkey = `backup:${body.key}`;
+        if (url.pathname === '/restore') {
+          const b = await env.KV.get(bkey, 'json');
+          return json(b ? { ok: true, ...b } : { ok: false, error: 'not found' }, 200, h);
+        }
+        if (typeof body.blob !== 'string' || body.blob.length > 4_000_000) return json({ error: 'bad blob' }, 400, h);
+        const meta = body.meta && typeof body.meta === 'object' ? body.meta : {};
+        await env.KV.put(bkey, JSON.stringify({
+          ts: Date.now(), count: Number(meta.count) || 0, gz: !!meta.gz, v: 1, blob: body.blob,
+        }));
+        return json({ ok: true, ts: Date.now() }, 200, h);
+      }
+
       if (!validId(body.id)) return json({ error: 'bad id' }, 400, h);
       const key = `user:${body.id}`;
       const prev = (await env.KV.get(key, 'json')) || null;

@@ -315,3 +315,4 @@ select.input { -webkit-appearance: none; appearance: none; padding-right: 28px;
 .howto li { margin-bottom: 8px; }
 .howto b { color: var(--text); font-weight: 600; }
 .linkbtn { color: var(--accent); font-size: 13px; font-weight: 600; padding: 8px 4px; }
+.codebox { margin-top: 6px; padding: 12px; border-radius: 12px; background: var(--accent-soft); text-align: center; font: 700 20px/1.2 ui-monospace, Menlo, monospace; letter-spacing: 0.06em; color: var(--text); -webkit-user-select: all; user-select: all; }

@@ -4,7 +4,7 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.2.1';
+const APP_VERSION = '1.3.0';
 
 // Reminder server (Cloudflare Worker) and its public VAPID key.
 const REMINDER_API = 'https://water-reminders.skif-lucky.workers.dev';
@@ -63,6 +63,7 @@ function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch (e) { toast('Не вдалося зберегти дані'); }
   scheduleSync();
+  scheduleBackup();
 }
 
 /* ============================================================
@@ -660,9 +661,14 @@ function renderSettings() {
     </section>
 
     <section class="card">
+      <h2>Хмарна копія</h2>
+      ${cloudCardHTML()}
+    </section>
+
+    <section class="card">
       <h2>Дані</h2>
-      <p class="hint" style="margin:0 0 10px">Усі записи зберігаються лише на цьому телефоні. Робіть резервну копію час від часу.</p>
-      <div class="btn-row"><button class="btn" data-action="export-json">⬇︎ Резервна копія</button><button class="btn" data-action="import-json">⬆︎ Відновити</button></div>
+      <p class="hint" style="margin:0 0 10px">Копія у файл — додатковий спосіб зберегти історію (наприклад, в iCloud Drive).</p>
+      <div class="btn-row"><button class="btn" data-action="export-json">⬇︎ Копія у файл</button><button class="btn" data-action="import-json">⬆︎ З файлу</button></div>
       <div class="btn-row"><button class="btn" data-action="export-csv">📄 Експорт у CSV</button></div>
       <div class="btn-row"><button class="btn danger" data-action="reset">Видалити всі дані</button></div>
       <input type="file" id="importFile" accept="application/json,.json" hidden>
@@ -926,6 +932,10 @@ function bind(root) {
   on('remOn', 'change', (e) => (e.target.checked ? enableReminders(e.target) : disableReminders()));
   on('remTest', 'click', testReminder);
   on('checkUpdate', 'click', () => checkForUpdate(true));
+  on('bkNow', 'click', () => backupNow(true));
+  on('bkCopy', 'click', () => copyText(backupCode()));
+  on('bkShare', 'click', shareCode);
+  on('bkRestore', 'click', restoreFromCloud);
   on('wDrink', 'change', updateWidgetUrl);
   on('wMl', 'change', updateWidgetUrl);
   $$('[data-copy]', root).forEach((b) => b.onclick = () => copyText($(`#${b.dataset.copy}`).textContent));
@@ -1169,6 +1179,155 @@ function pushStatusHTML() {
 }
 
 /* ============================================================
+   Encrypted cloud backup
+   The recovery code never leaves the phone: the server gets a SHA-256-derived
+   lookup key and AES-GCM ciphertext keyed by another hash of the code.
+   ============================================================ */
+const BK_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+const BK_META = 'water.backup';
+const enc8 = new TextEncoder();
+
+const normCode = (c) => String(c || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+const fmtCode = (c) => normCode(c).match(/.{1,4}/g).join('-');
+const validCode = (c) => { const n = normCode(c); return n.length === 16 && [...n].every((ch) => BK_ALPHABET.includes(ch)); };
+
+function backupCode() {
+  let c = null;
+  try { c = localStorage.getItem('water.backupCode'); } catch (e) {}
+  if (!c) {
+    const b = crypto.getRandomValues(new Uint8Array(16));
+    c = fmtCode([...b].map((x) => BK_ALPHABET[x & 31]).join(''));
+    try { localStorage.setItem('water.backupCode', c); } catch (e) {}
+  }
+  return c;
+}
+function backupMeta() { try { return JSON.parse(localStorage.getItem(BK_META)) || {}; } catch (e) { return {}; } }
+function setBackupMeta(m) { try { localStorage.setItem(BK_META, JSON.stringify(m)); } catch (e) {} }
+
+async function sha256(str) { return new Uint8Array(await crypto.subtle.digest('SHA-256', enc8.encode(str))); }
+const hex = (u8) => [...u8].map((b) => b.toString(16).padStart(2, '0')).join('');
+function b64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode(...u8.subarray(i, i + 0x8000)); return btoa(s); }
+const unb64 = (str) => Uint8Array.from(atob(str), (ch) => ch.charCodeAt(0));
+
+async function codeKeys(code) {
+  const n = normCode(code);
+  const lookup = hex(await sha256(`water-backup-id|${n}`));
+  const aes = await crypto.subtle.importKey('raw', await sha256(`water-backup-enc|${n}`), 'AES-GCM', false, ['encrypt', 'decrypt']);
+  return { lookup, aes };
+}
+
+async function gzip(u8, on) {
+  if (!on) return u8;
+  const stream = new Blob([u8]).stream().pipeThrough(new (on === 'in' ? CompressionStream : DecompressionStream)('gzip'));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+const canGzip = () => typeof CompressionStream === 'function' && typeof DecompressionStream === 'function';
+
+const backupData = () => ({ version: state.version, settings: state.settings, drinks: state.drinks, entries: state.entries });
+function quickHash(str) { let h = 2166136261; for (let i = 0; i < str.length; i++) { h ^= str.charCodeAt(i); h = Math.imul(h, 16777619); } return (h >>> 0).toString(36) + str.length; }
+
+let bkTimer = null, bkBusy = false;
+const BK_MIN_GAP = 10 * 60000; // at most one automatic upload per 10 minutes
+
+function scheduleBackup() {
+  clearTimeout(bkTimer);
+  const m = backupMeta();
+  const wait = Math.max(5000, (m.ts || 0) + BK_MIN_GAP - Date.now());
+  bkTimer = setTimeout(() => backupNow(false), wait);
+}
+
+async function backupNow(manual) {
+  if (bkBusy || !navigator.onLine) { if (manual) toast('Немає з\'єднання з інтернетом'); return; }
+  const data = backupData();
+  const raw = JSON.stringify(data);
+  const h = quickHash(raw);
+  const m = backupMeta();
+  if (!manual && m.hash === h) return;
+  // Safety: never let an emptied phone overwrite a cloud copy that has history.
+  if (!manual && data.entries.length === 0 && (m.count || 0) > 0) return;
+  bkBusy = true;
+  try {
+    const { lookup, aes } = await codeKeys(backupCode());
+    const gz = canGzip();
+    const plain = await gzip(enc8.encode(raw), gz && 'in');
+    const iv = crypto.getRandomValues(new Uint8Array(12));
+    const ct = new Uint8Array(await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, aes, plain));
+    const blob = new Uint8Array(iv.length + ct.length); blob.set(iv); blob.set(ct, iv.length);
+    const r = await api('/backup', { key: lookup, blob: b64(blob), meta: { count: data.entries.length, gz } });
+    setBackupMeta({ ts: r.ts || Date.now(), hash: h, count: data.entries.length });
+    if (manual) toast('☁️ Копію збережено');
+    if (tab === 'settings' && $('#bkStatus')) $('#bkStatus').innerHTML = backupStatusHTML();
+  } catch (e) {
+    if (manual) toast('Не вдалося зберегти копію');
+  } finally { bkBusy = false; }
+}
+
+function backupStatusHTML() {
+  const m = backupMeta();
+  if (!m.ts) return '⏳ Копію ще не створено';
+  const d = new Date(m.ts);
+  const when = dayKey(d) === todayKey() ? `сьогодні о ${timeStr(m.ts)}` : `${d.getDate()} ${MONTHS_GEN[d.getMonth()]} о ${timeStr(m.ts)}`;
+  return `✓ Остання копія: ${when} · ${m.count} ${plural(m.count, 'запис', 'записи', 'записів')}`;
+}
+
+function cloudCardHTML() {
+  return `
+    <p class="hint" style="margin:0 0 10px">Записи автоматично зберігаються на сервері в зашифрованому вигляді. Відновити їх (зокрема на новому iPhone) можна лише за кодом нижче.</p>
+    <div class="field" style="border-top:0;padding-top:0"><span class="lbl small" id="bkStatus">${backupStatusHTML()}</span></div>
+    <div class="lbl small muted" style="margin-top:4px">Ваш код відновлення</div>
+    <div class="codebox tnum">${esc(backupCode())}</div>
+    <div class="btn-row"><button class="btn" id="bkCopy">📋 Копіювати</button><button class="btn" id="bkShare">📝 У Нотатки</button></div>
+    <p class="hint">⚠️ Збережіть код у Нотатках або «Паролях». Без нього відновити копію неможливо — навіть мені. Код у кожного телефона свій.</p>
+    <div class="btn-row"><button class="btn" id="bkNow">☁️ Зберегти</button><button class="btn" id="bkRestore">⤓ Відновити</button></div>`;
+}
+
+async function shareCode() {
+  const text = `Вода — код відновлення: ${backupCode()}\n${location.origin}${location.pathname}`;
+  if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
+  copyText(text);
+}
+
+async function restoreFromCloud() {
+  const input = prompt('Введіть код відновлення (16 символів, наприклад ABCD-EFGH-JKLM-NPQR):', '');
+  if (input === null) return;
+  if (!validCode(input)) { alert('Код має складатися з 16 літер і цифр. Перевірте й спробуйте ще раз.'); return; }
+  try {
+    const { lookup, aes } = await codeKeys(input);
+    const r = await api('/restore', { key: lookup });
+    if (!r.ok) { alert('Копію за цим кодом не знайдено.'); return; }
+    const blob = unb64(r.blob);
+    let plain;
+    try { plain = new Uint8Array(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: blob.subarray(0, 12) }, aes, blob.subarray(12))); }
+    catch (e) { alert('Не вдалося розшифрувати копію.'); return; }
+    if (r.gz) plain = await gzip(plain, 'out');
+    const data = JSON.parse(new TextDecoder().decode(plain));
+    const d = new Date(r.ts);
+    const have = new Set(state.entries.map((e) => e.id));
+    const add = (data.entries || []).filter((e) => e && e.id && !have.has(e.id));
+    if (!confirm(`Знайдено копію від ${d.getDate()} ${MONTHS_GEN[d.getMonth()]} ${timeStr(r.ts)}: ${r.count} записів.\n\nДодати ${add.length} відсутніх записів до цього телефона? Наявні записи залишаться.`)) return;
+    state.entries.push(...add);
+    const myDrinks = new Set(state.drinks.map((x) => x.id));
+    if (state.entries.length === add.length) {
+      // Fresh phone: take everything from the backup.
+      state.settings = { ...state.settings, ...data.settings, reminders: { ...state.settings.reminders, ...(data.settings || {}).reminders, enabled: false } };
+      state.drinks = data.drinks && data.drinks.length ? data.drinks : state.drinks;
+    } else {
+      (data.drinks || []).forEach((x) => { if (!myDrinks.has(x.id)) state.drinks.push(x); });
+    }
+    // Continue backing up into the same slot so the code stays the same.
+    try { localStorage.setItem('water.backupCode', fmtCode(input)); } catch (e) {}
+    setBackupMeta({});
+    save(); applyTheme(); render();
+    toast(`⤓ Відновлено ${add.length} ${plural(add.length, 'запис', 'записи', 'записів')}`);
+  } catch (e) { alert(`Не вдалося відновити: ${e.message}`); }
+}
+
+// Ask iOS to keep this app's storage even when the phone is low on space.
+if (navigator.storage && navigator.storage.persist) {
+  navigator.storage.persisted().then((p) => p || navigator.storage.persist()).catch(() => {});
+}
+
+/* ============================================================
    Startup
    ============================================================ */
 // Deep link: ?add=250&drink=tea (used by notification actions later).
@@ -1196,6 +1355,8 @@ document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') { render(); pullPending(); }
 });
 setTimeout(pullPending, 800);
+setTimeout(() => backupNow(false), 4000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') scheduleBackup(); });
 setInterval(() => { if (tab === 'today' && document.visibilityState === 'visible' && $('#sheet').hidden) render(); }, 60000);
 
 /* ---------- Automatic updates ----------

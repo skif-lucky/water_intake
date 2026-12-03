@@ -1,5 +1,5 @@
 // Offline support: serve from cache, refresh cache in the background.
-const CACHE = 'water-v1.2.1';
+const CACHE = 'water-v1.3.0';
 const SHELL = [
   './', 'index.html', 'app.css', 'app.js', 'manifest.webmanifest',
   'icons/apple-touch-icon.png', 'icons/icon-192.png', 'icons/icon-512.png'
