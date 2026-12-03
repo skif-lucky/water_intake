@@ -1,0 +1,13 @@
+{
+  "name": "water-reminders",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "deploy": "wrangler deploy",
+    "dev": "wrangler dev"
+  },
+  "devDependencies": {
+    "wrangler": "4.160.1",
+    "http_ece": "1.2.1"
+  }
+}

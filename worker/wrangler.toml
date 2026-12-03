@@ -1,0 +1,20 @@
+name = "water-reminders"
+main = "src/index.js"
+compatibility_date = "2025-06-01"
+workers_dev = true
+
+# Check every 5 minutes whether someone needs a reminder.
+[triggers]
+crons = ["*/5 * * * *"]
+
+[[kv_namespaces]]
+binding = "KV"
+id = "__KV_ID__"
+
+[vars]
+VAPID_PUBLIC = "BImtrosI5xjt48Yhp1RivKbXsfE1rGfUyr4440rDCM-EcxPloF6uXBMbES2yMTU105-6cujXa_ayDPtNj1x-QU4"
+VAPID_SUBJECT = "https://skif-lucky.github.io/water_intake/"
+APP_URL = "https://skif-lucky.github.io/water_intake/"
+ALLOWED_ORIGINS = "https://skif-lucky.github.io"
+
+# Secret (set with `wrangler secret put VAPID_PRIVATE_JWK`): the VAPID private key as JWK JSON.

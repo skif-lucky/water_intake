@@ -4,7 +4,11 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.0.2';
+const APP_VERSION = '1.1.0';
+
+// Reminder server (Cloudflare Worker) and its public VAPID key.
+const REMINDER_API = '__REMINDER_API__';
+const VAPID_PUBLIC = 'BImtrosI5xjt48Yhp1RivKbXsfE1rGfUyr4440rDCM-EcxPloF6uXBMbES2yMTU105-6cujXa_ayDPtNj1x-QU4';
 
 const DEFAULT_DRINKS = [
   { id: 'water',   emoji: '💧', name: 'Вода',        factor: 1.0 },
@@ -58,6 +62,7 @@ try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
   catch (e) { toast('Не вдалося зберегти дані'); }
+  scheduleSync();
 }
 
 /* ============================================================
@@ -642,7 +647,7 @@ function renderSettings() {
         <span class="lbl">Розумні нагадування<small>не турбувати, якщо ви нещодавно пили або мету виконано</small></span>
         <label class="switch"><input type="checkbox" id="remSmart" ${r.smart ? 'checked' : ''}><span></span></label>
       </div>
-      <div class="note">🛠️ <span>Налаштування вже зберігаються. Самі сповіщення запрацюють, коли ми підключимо сервер нагадувань (наступний етап).</span></div>
+      ${pushStatusHTML()}
     </section>
 
     <section class="card">
@@ -915,7 +920,8 @@ function bind(root) {
   on('activity', 'change', normChange('activity', (t) => t.value));
   on('hot', 'change', normChange('hot', (t) => t.checked));
   const rem = (key, get) => (e) => { state.settings.reminders[key] = get(e.target); save(); };
-  on('remOn', 'change', rem('enabled', (t) => t.checked));
+  on('remOn', 'change', (e) => (e.target.checked ? enableReminders(e.target) : disableReminders()));
+  on('remTest', 'click', testReminder);
   on('remStart', 'change', rem('start', (t) => t.value || '08:00'));
   on('remEnd', 'change', rem('end', (t) => t.value || '22:00'));
   on('remInt', 'change', rem('interval', (t) => Number(t.value)));
@@ -941,6 +947,137 @@ function bind(root) {
 }
 
 /* ============================================================
+   Reminders (Web Push via the reminder server)
+   ============================================================ */
+const PUSH_KEY = 'water.push';
+const isStandalone = () => navigator.standalone === true || matchMedia('(display-mode: standalone)').matches;
+const pushSupported = () => 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const pushOn = () => { try { return localStorage.getItem(PUSH_KEY) === '1'; } catch (e) { return false; } };
+const setPushOn = (v) => { try { v ? localStorage.setItem(PUSH_KEY, '1') : localStorage.removeItem(PUSH_KEY); } catch (e) {} };
+
+function deviceId() {
+  let id = null;
+  try { id = localStorage.getItem('water.device'); } catch (e) {}
+  if (!id) {
+    const b = crypto.getRandomValues(new Uint8Array(18));
+    id = btoa(String.fromCharCode(...b)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+    try { localStorage.setItem('water.device', id); } catch (e) {}
+  }
+  return id;
+}
+
+function syncPayload() {
+  const tk = todayKey();
+  const lastDrink = state.entries.reduce((m, e) => (e.ts <= Date.now() ? Math.max(m, e.ts) : m), 0);
+  return {
+    id: deviceId(),
+    tz: Intl.DateTimeFormat().resolvedOptions().timeZone || 'Europe/Kyiv',
+    reminders: state.settings.reminders,
+    goal: goal(),
+    total: Math.round(dayTotal(tk)),
+    day: tk,
+    lastDrink,
+  };
+}
+
+async function api(path, body) {
+  const res = await fetch(REMINDER_API + path, {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+let syncTimer, lastSynced = '';
+function scheduleSync() {
+  if (!pushOn()) return;
+  clearTimeout(syncTimer);
+  syncTimer = setTimeout(syncNow, 1200);
+}
+async function syncNow() {
+  if (!pushOn()) return;
+  const body = syncPayload();
+  const sig = JSON.stringify(body);
+  if (sig === lastSynced) return;
+  try {
+    const r = await api('/state', body);
+    lastSynced = sig;
+    // The server forgot us (e.g. subscription expired) — resubscribe silently if permission is still granted.
+    if (r && r.ok === false && Notification.permission === 'granted') await subscribe();
+  } catch (e) { /* offline — will retry on next change or app open */ }
+}
+
+function urlB64ToUint8(str) {
+  const s = str.replace(/-/g, '+').replace(/_/g, '/') + '==='.slice((str.length + 3) % 4);
+  return Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+}
+
+async function subscribe() {
+  const reg = await navigator.serviceWorker.ready;
+  let sub = await reg.pushManager.getSubscription();
+  if (!sub) sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlB64ToUint8(VAPID_PUBLIC) });
+  await api('/subscribe', { ...syncPayload(), subscription: sub.toJSON() });
+  lastSynced = '';
+}
+
+async function enableReminders(input) {
+  const fail = (msg) => { input.checked = false; state.settings.reminders.enabled = false; save(); render(); alert(msg); };
+  if (!pushSupported() || !isStandalone()) {
+    return fail('Нагадування працюють лише в застосунку, встановленому на початковий екран.\n\nВідкрийте сайт у Safari → «Поділитися» → «На початковий екран» і запускайте застосунок з іконки.');
+  }
+  // Must be called straight from the tap — iOS rejects permission requests made later.
+  const perm = await Notification.requestPermission();
+  if (perm !== 'granted') {
+    return fail('Сповіщення заборонені.\n\nУвімкніть їх: Параметри iPhone → Сповіщення → Вода → «Дозволити сповіщення».');
+  }
+  state.settings.reminders.enabled = true;
+  try {
+    await subscribe();
+    setPushOn(true);
+    save(); render();
+    toast('🔔 Нагадування увімкнено');
+  } catch (e) {
+    fail(`Не вдалося підключитися до сервера нагадувань (${e.message}). Перевірте інтернет і спробуйте ще раз.`);
+  }
+}
+
+async function disableReminders() {
+  state.settings.reminders.enabled = false;
+  setPushOn(false);
+  save(); render();
+  try { await api('/unsubscribe', { id: deviceId() }); } catch (e) {}
+  try {
+    const reg = await navigator.serviceWorker.ready;
+    const sub = await reg.pushManager.getSubscription();
+    if (sub) await sub.unsubscribe();
+  } catch (e) {}
+  toast('🔕 Нагадування вимкнено');
+}
+
+async function testReminder() {
+  try {
+    const r = await api('/test', { id: deviceId() });
+    if (r.ok) toast('Надіслано — сповіщення прийде за кілька секунд');
+    else if (r.gone || r.error === 'not subscribed') {
+      setPushOn(false); state.settings.reminders.enabled = false; save(); render();
+      alert('Підписка на сповіщення втратила силу. Увімкніть нагадування ще раз.');
+    } else toast(`Не вдалося надіслати (${r.status || r.error})`);
+  } catch (e) { toast('Немає зв\'язку з сервером'); }
+}
+
+function pushStatusHTML() {
+  const r = state.settings.reminders;
+  if (!isStandalone()) {
+    return `<div class="note">📲 <span>Щоб отримувати нагадування, додайте застосунок на початковий екран (Safari → «Поділитися» → «На початковий екран») і відкривайте його з іконки.</span></div>`;
+  }
+  if (r.enabled && pushOn()) {
+    return `<div class="btn-row"><button class="btn" id="remTest">🔔 Надіслати тестове нагадування</button></div>
+      <p class="hint">Нагадування надходять приблизно з точністю до 5 хвилин.${r.smart ? ' Після кожного запису відлік інтервалу починається заново.' : ''}</p>`;
+  }
+  return `<p class="hint">Увімкніть перемикач і дозвольте сповіщення.</p>`;
+}
+
+/* ============================================================
    Startup
    ============================================================ */
 // Deep link: ?add=250&drink=tea (used by notification actions later).
@@ -953,13 +1090,21 @@ function bind(root) {
   if (location.search) history.replaceState(null, '', location.pathname);
 })();
 
+// The reminders switch is only "on" when this phone actually holds a push subscription.
+if (state.settings.reminders.enabled && (!pushOn() || !('Notification' in window) || Notification.permission !== 'granted')) {
+  state.settings.reminders.enabled = false;
+  setPushOn(false);
+  try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
+}
+
 applyTheme();
 render();
 
 // Refresh "today" when the app returns to the foreground (e.g. the next morning).
 document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') render();
+  if (document.visibilityState === 'visible') { render(); syncNow(); }
 });
+if (pushOn()) setTimeout(syncNow, 1500);
 setInterval(() => { if (tab === 'today' && document.visibilityState === 'visible' && $('#sheet').hidden) render(); }, 60000);
 
 if ('serviceWorker' in navigator) {
