@@ -4,7 +4,7 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.0.1';
+const APP_VERSION = '1.0.2';
 
 const DEFAULT_DRINKS = [
   { id: 'water',   emoji: '💧', name: 'Вода',        factor: 1.0 },
@@ -103,7 +103,10 @@ function ago(ts) {
 }
 
 const drinkById = (id) => state.drinks.find((d) => d.id === id) || { id, emoji: '💧', name: 'Напій', factor: 1 };
-const effective = (e) => e.ml * (e.factor ?? 1);
+// The drink's current factor always applies, so changing it recalculates past entries too.
+// e.factor is only a fallback for entries whose drink was deleted.
+const factorOf = (e) => { const d = state.drinks.find((x) => x.id === e.drink); return d ? d.factor : (e.factor ?? 1); };
+const effective = (e) => e.ml * factorOf(e);
 const pct = (f) => `${Math.round(f * 100)}%`;
 
 function entriesOn(k) {
@@ -244,7 +247,7 @@ function entryListHTML(list) {
   if (!list.length) return `<div class="empty"><span class="big">🫗</span>Записів ще немає</div>`;
   return `<ul class="list">${list.map((e) => {
     const d = drinkById(e.drink);
-    const f = e.factor ?? 1;
+    const f = factorOf(e);
     return `<li><button class="entry" data-edit="${e.id}">
       <span class="emoji">${d.emoji}</span>
       <span class="main"><span class="name">${esc(d.name)}</span><br><span class="meta tnum">${timeStr(e.ts)}</span></span>
@@ -765,7 +768,7 @@ function entrySheet({ entry = null, day = todayKey() } = {}) {
         const live = state.entries.find((x) => x.id === entry.id);
         if (live) {
           const dd = drinkById(drink);
-          Object.assign(live, { ml: v, ts, factor: drink !== live.drink ? dd.factor : live.factor, drink });
+          Object.assign(live, { ml: v, ts, factor: dd.factor, drink });
           save(); render(); toast('Збережено');
         }
       } else {
@@ -795,7 +798,7 @@ function drinkSheet(id) {
     <div class="group">
       <div class="lbl">Коефіцієнт гідратації: <span id="dFv" class="tnum">${pct(d.factor)}</span></div>
       <input id="dF" class="range" type="range" min="0" max="120" step="5" value="${Math.round(d.factor * 100)}">
-      <p class="hint">100% — як вода. Нові записи використовуватимуть новий коефіцієнт, старі залишаться без змін.</p>
+      <p class="hint">100% — як вода. Зміна застосується до всіх записів цього напою, включно зі старими.</p>
     </div>
     <button class="btn primary block" id="dSave">Зберегти</button>
     ${existing && state.drinks.length > 1 ? `<div class="btn-row"><button class="btn danger block" id="dDel">Видалити напій</button></div>` : ''}
@@ -809,7 +812,12 @@ function drinkSheet(id) {
       d.name = $('#dName', sh).value.trim();
       if (!d.name) { toast('Вкажіть назву'); return; }
       d.factor = Number($('#dF', sh).value) / 100;
-      if (existing) Object.assign(existing, d); else state.drinks.push(d);
+      if (existing) {
+        const changed = existing.factor !== d.factor;
+        Object.assign(existing, d);
+        state.entries.forEach((e) => { if (e.drink === d.id) e.factor = d.factor; });
+        if (changed) toast(`${d.emoji} ${d.name}: ${pct(d.factor)} — записи перераховано`);
+      } else state.drinks.push(d);
       save(); render(); closeSheet();
     };
     const del = $('#dDel', sh);
@@ -842,7 +850,7 @@ function exportCSV() {
   const rows = [['Дата', 'Час', 'Напій', 'Обʼєм, мл', 'Коефіцієнт', 'Як вода, мл']];
   [...state.entries].sort((a, b) => a.ts - b.ts).forEach((e) => {
     const d = new Date(e.ts);
-    rows.push([dayKey(d), timeStr(e.ts), drinkById(e.drink).name, e.ml, (e.factor ?? 1).toString().replace('.', ','), Math.round(effective(e))]);
+    rows.push([dayKey(d), timeStr(e.ts), drinkById(e.drink).name, e.ml, factorOf(e).toString().replace('.', ','), Math.round(effective(e))]);
   });
   const csv = '﻿' + rows.map((r) => r.map((c) => `"${String(c).replace(/"/g, '""')}"`).join(';')).join('\r\n');
   shareOrDownload(`voda-${todayKey()}.csv`, csv, 'text/csv');
