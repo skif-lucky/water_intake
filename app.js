@@ -1135,7 +1135,7 @@ function widgetCardHTML() {
       </div>
       <div class="urlbox"><code id="wToday">${esc(widgetTodayUrl())}</code></div>
       <div class="btn-row"><button class="btn" data-copy="wToday">📋 Скопіювати</button></div>
-      <p class="hint">⚠️ Посилання особисті — не діліться ними. На телефоні дружини посилання інші: їх треба копіювати в застосунку на її телефоні.</p>
+      <p class="hint">⚠️ Посилання особисті — не діліться ними. </p>
     </section>`;
 }
 
