@@ -9,7 +9,7 @@ crons = ["*/5 * * * *"]
 
 [[kv_namespaces]]
 binding = "KV"
-id = "__KV_ID__"
+id = "d67a8883387a469594273da9fa7a9539"
 
 [vars]
 VAPID_PUBLIC = "BImtrosI5xjt48Yhp1RivKbXsfE1rGfUyr4440rDCM-EcxPloF6uXBMbES2yMTU105-6cujXa_ayDPtNj1x-QU4"

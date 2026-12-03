@@ -7,7 +7,7 @@ const KEY = 'water.v1';
 const APP_VERSION = '1.1.0';
 
 // Reminder server (Cloudflare Worker) and its public VAPID key.
-const REMINDER_API = '__REMINDER_API__';
+const REMINDER_API = 'https://water-reminders.skif-lucky.workers.dev';
 const VAPID_PUBLIC = 'BImtrosI5xjt48Yhp1RivKbXsfE1rGfUyr4440rDCM-EcxPloF6uXBMbES2yMTU105-6cujXa_ayDPtNj1x-QU4';
 
 const DEFAULT_DRINKS = [
