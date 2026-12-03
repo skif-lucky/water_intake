@@ -4,7 +4,7 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.2.0';
+const APP_VERSION = '1.2.1';
 
 // Reminder server (Cloudflare Worker) and its public VAPID key.
 const REMINDER_API = 'https://water-reminders.skif-lucky.workers.dev';
@@ -668,7 +668,7 @@ function renderSettings() {
       <input type="file" id="importFile" accept="application/json,.json" hidden>
     </section>
 
-    <div class="footer">Вода · версія ${APP_VERSION}</div>`;
+    <div class="footer">Вода · версія ${APP_VERSION}<br><button class="linkbtn" id="checkUpdate">Перевірити оновлення</button></div>`;
 }
 
 function updateGoalFromNorm() {
@@ -690,6 +690,7 @@ function openSheet(html, onBind) {
 }
 function closeSheet() {
   const sheet = $('#sheet'), back = $('#sheet-backdrop');
+  if (updateReady) setTimeout(applyUpdate, 350);
   sheet.classList.remove('open'); back.classList.remove('open');
   const seq = sheetSeq;
   setTimeout(() => { if (seq === sheetSeq) { sheet.hidden = true; back.hidden = true; sheet.innerHTML = ''; } }, 300);
@@ -924,6 +925,7 @@ function bind(root) {
   const rem = (key, get) => (e) => { state.settings.reminders[key] = get(e.target); save(); };
   on('remOn', 'change', (e) => (e.target.checked ? enableReminders(e.target) : disableReminders()));
   on('remTest', 'click', testReminder);
+  on('checkUpdate', 'click', () => checkForUpdate(true));
   on('wDrink', 'change', updateWidgetUrl);
   on('wMl', 'change', updateWidgetUrl);
   $$('[data-copy]', root).forEach((b) => b.onclick = () => copyText($(`#${b.dataset.copy}`).textContent));
@@ -1196,11 +1198,47 @@ document.addEventListener('visibilitychange', () => {
 setTimeout(pullPending, 800);
 setInterval(() => { if (tab === 'today' && document.visibilityState === 'visible' && $('#sheet').hidden) render(); }, 60000);
 
-if ('serviceWorker' in navigator) {
-  const hadController = !!navigator.serviceWorker.controller;
-  let reloaded = false;
-  navigator.serviceWorker.addEventListener('controllerchange', () => {
-    if (hadController && !reloaded) { reloaded = true; location.reload(); }
-  });
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {}));
+/* ---------- Automatic updates ----------
+   iOS keeps home-screen apps alive in the background, so a new version would
+   only arrive after a cold start. Check on every return to the foreground and
+   every 15 minutes; when a new version takes over, reload (but never under an
+   open sheet) and say so. */
+let updateReady = false, updateReloading = false, lastUpdateCheck = 0;
+
+function applyUpdate() {
+  if (updateReloading || !$('#sheet').hidden) return;
+  updateReloading = true;
+  try { localStorage.setItem('water.updated', '1'); } catch (e) {}
+  location.reload();
 }
+
+async function checkForUpdate(manual = false) {
+  if (!('serviceWorker' in navigator)) return;
+  if (!manual && Date.now() - lastUpdateCheck < 60000) return;
+  lastUpdateCheck = Date.now();
+  try {
+    const reg = await navigator.serviceWorker.getRegistration();
+    if (!reg) return;
+    await reg.update();
+    if (manual) toast(reg.installing || reg.waiting ? '⬇︎ Завантажую оновлення…' : '✓ У вас остання версія');
+  } catch (e) { if (manual) toast('Немає з\'єднання'); }
+}
+
+if ('serviceWorker' in navigator) {
+  let controlled = !!navigator.serviceWorker.controller;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (!controlled) { controlled = true; return; } // first install took control — nothing to refresh
+    updateReady = true;
+    applyUpdate();
+  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then(() => checkForUpdate()).catch(() => {}));
+  document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') checkForUpdate(); });
+  setInterval(() => { if (document.visibilityState === 'visible') checkForUpdate(); }, 15 * 60000);
+}
+
+try {
+  if (localStorage.getItem('water.updated')) {
+    localStorage.removeItem('water.updated');
+    setTimeout(() => toast(`✨ Застосунок оновлено до версії ${APP_VERSION}`), 600);
+  }
+} catch (e) {}

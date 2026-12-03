@@ -19,3 +19,9 @@ cd worker && npm install && npx wrangler deploy
 
 Приватний VAPID-ключ зберігається як секрет `VAPID_PRIVATE_JWK` (`npx wrangler secret put VAPID_PRIVATE_JWK`).
 Тести: `node test/push.test.mjs`.
+
+## Випуск нової версії
+
+Телефони отримують оновлення автоматично (перевірка при кожному поверненні в застосунок і кожні 15 хв).
+Щоб оновлення помітили, **у кожному релізі змінюйте версію в двох місцях однаково**:
+`APP_VERSION` у `app.js` і `CACHE` у `sw.js` (`water-vX.Y.Z`).

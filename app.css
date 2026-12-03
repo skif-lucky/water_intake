@@ -314,3 +314,4 @@ select.input { -webkit-appearance: none; appearance: none; padding-right: 28px;
 .howto ol { margin: 8px 0 0; padding-left: 20px; font-size: 14px; color: var(--text-2); }
 .howto li { margin-bottom: 8px; }
 .howto b { color: var(--text); font-weight: 600; }
+.linkbtn { color: var(--accent); font-size: 13px; font-weight: 600; padding: 8px 4px; }
