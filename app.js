@@ -4,7 +4,7 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.0.0';
+const APP_VERSION = '1.0.1';
 
 const DEFAULT_DRINKS = [
   { id: 'water',   emoji: '💧', name: 'Вода',        factor: 1.0 },
@@ -39,6 +39,9 @@ function load() {
     const raw = JSON.parse(localStorage.getItem(KEY));
     if (!raw || !Array.isArray(raw.entries)) return DEFAULT_STATE();
     const base = DEFAULT_STATE();
+    // Remove duplicate entries (same id) left by an earlier bug.
+    const seen = new Set();
+    raw.entries = raw.entries.filter((e) => e && e.id && !seen.has(e.id) && seen.add(e.id));
     return {
       ...base, ...raw,
       settings: { ...base.settings, ...raw.settings, reminders: { ...base.settings.reminders, ...(raw.settings || {}).reminders } },
@@ -50,6 +53,7 @@ function load() {
 }
 
 let state = load();
+try { localStorage.setItem(KEY, JSON.stringify(state)); } catch (e) {}
 
 function save() {
   try { localStorage.setItem(KEY, JSON.stringify(state)); }
@@ -143,14 +147,19 @@ function toast(msg, action) {
   el.innerHTML = `<span>${esc(msg)}</span>${action ? `<button type="button">${esc(action.label)}</button>` : ''}`;
   el.hidden = false;
   requestAnimationFrame(() => el.classList.add('show'));
-  if (action) el.querySelector('button').onclick = () => { action.run(); hideToast(); };
+  if (action) {
+    let used = false;
+    el.querySelector('button').onclick = () => { if (used) return; used = true; hideToast(); action.run(); };
+  }
   clearTimeout(toastTimer);
   toastTimer = setTimeout(hideToast, action ? 4500 : 2200);
 }
 function hideToast() {
   const el = $('#toast');
   el.classList.remove('show');
-  setTimeout(() => { if (!el.classList.contains('show')) el.hidden = true; }, 250);
+  const b = el.querySelector('button');
+  if (b) b.onclick = null;
+  setTimeout(() => { if (!el.classList.contains('show')) { el.hidden = true; el.innerHTML = ''; } }, 250);
 }
 
 /* ============================================================
@@ -172,7 +181,7 @@ function addEntry(ml, drinkId, ts = Date.now(), silent = false) {
   const reached = dayKey(new Date(ts)) === todayKey() && before < goal() && after >= goal();
   toast(reached ? '🎉 Денну мету виконано!' : `${d.emoji} +${fmt(ml)} мл`, {
     label: 'Скасувати',
-    run: () => { state.entries = state.entries.filter((e) => e.id !== entry.id); save(); render(); },
+    run: () => { state.entries = state.entries.filter((e) => e.id !== entry.id); save(); render(); toast('Запис скасовано'); },
   });
 }
 function dayTotal(k) {
@@ -659,7 +668,9 @@ function updateGoalFromNorm() {
 /* ============================================================
    Bottom sheet
    ============================================================ */
+let sheetSeq = 0;
 function openSheet(html, onBind) {
+  sheetSeq++;
   const sheet = $('#sheet'), back = $('#sheet-backdrop');
   sheet.innerHTML = `<div class="grab"></div>${html}`;
   sheet.hidden = false; back.hidden = false;
@@ -670,7 +681,8 @@ function openSheet(html, onBind) {
 function closeSheet() {
   const sheet = $('#sheet'), back = $('#sheet-backdrop');
   sheet.classList.remove('open'); back.classList.remove('open');
-  setTimeout(() => { sheet.hidden = true; back.hidden = true; sheet.innerHTML = ''; }, 300);
+  const seq = sheetSeq;
+  setTimeout(() => { if (seq === sheetSeq) { sheet.hidden = true; back.hidden = true; sheet.innerHTML = ''; } }, 300);
 }
 
 // Swipe the sheet down to close.
@@ -750,19 +762,23 @@ function entrySheet({ entry = null, day = todayKey() } = {}) {
       let ts = new Date(y, m - 1, d, hh, mm).getTime();
       if (ts > Date.now() + 60000) ts = Date.now();
       if (isEdit) {
-        const dd = drinkById(drink);
-        Object.assign(entry, { ml: v, ts, factor: drink !== entry.drink ? dd.factor : entry.factor, drink });
-        save(); render(); toast('Збережено');
+        const live = state.entries.find((x) => x.id === entry.id);
+        if (live) {
+          const dd = drinkById(drink);
+          Object.assign(live, { ml: v, ts, factor: drink !== live.drink ? dd.factor : live.factor, drink });
+          save(); render(); toast('Збережено');
+        }
       } else {
         addEntry(v, drink, ts);
       }
       closeSheet();
     };
     if (isEdit) $('#sDel', sh).onclick = () => {
-      const idx = state.entries.indexOf(entry);
-      state.entries.splice(idx, 1);
+      state.entries = state.entries.filter((x) => x.id !== entry.id);
       save(); render(); closeSheet();
-      toast('Запис видалено', { label: 'Повернути', run: () => { state.entries.push(entry); save(); render(); } });
+      toast('Запис видалено', { label: 'Повернути', run: () => {
+        if (!state.entries.some((x) => x.id === entry.id)) { state.entries.push(entry); save(); render(); }
+      } });
     };
   });
 }
@@ -936,8 +952,13 @@ render();
 document.addEventListener('visibilitychange', () => {
   if (document.visibilityState === 'visible') render();
 });
-setInterval(() => { if (tab === 'today' && document.visibilityState === 'visible') render(); }, 60000);
+setInterval(() => { if (tab === 'today' && document.visibilityState === 'visible' && $('#sheet').hidden) render(); }, 60000);
 
 if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').catch(() => {}));
+  const hadController = !!navigator.serviceWorker.controller;
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener('controllerchange', () => {
+    if (hadController && !reloaded) { reloaded = true; location.reload(); }
+  });
+  window.addEventListener('load', () => navigator.serviceWorker.register('sw.js').then((r) => r.update()).catch(() => {}));
 }
