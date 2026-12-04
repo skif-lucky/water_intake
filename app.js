@@ -4,7 +4,7 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.4.0';
+const APP_VERSION = '1.5.0';
 
 // Reminder server (Cloudflare Worker) and its public VAPID key.
 const REMINDER_API = 'https://water-reminders.skif-lucky.workers.dev';
@@ -140,7 +140,7 @@ function calcNorm({ weight, activity, hot }) {
    ============================================================ */
 function applyTheme() {
   const t = state.settings.theme;
-  if (t === 'dark' || t === 'light') document.documentElement.dataset.theme = t;
+  if (['dark', 'light', 'pink'].includes(t)) document.documentElement.dataset.theme = t;
   else delete document.documentElement.dataset.theme;
   const bg = getComputedStyle(document.documentElement).getPropertyValue('--bg').trim();
   $('meta[name="theme-color"]').setAttribute('content', bg || '#0b1220');
@@ -689,8 +689,9 @@ function renderSettings() {
 
     <section class="card">
       <h2>Оформлення</h2>
-      <div class="seg" style="margin:0">
-        ${[['auto', 'Як у системі'], ['dark', 'Темна'], ['light', 'Світла']].map(([v, l]) => `<button data-theme-set="${v}" class="${st.theme === v ? 'active' : ''}">${l}</button>`).join('')}
+      <div class="themes">
+        ${[['auto', 'Як у системі'], ['dark', 'Темна'], ['light', 'Світла'], ['pink', 'Рожева 🩷']].map(([v, l]) => `
+          <button data-theme-set="${v}" class="theme-opt ${st.theme === v ? 'active' : ''}"><span class="sw sw-${v}"><i></i></span>${l}</button>`).join('')}
       </div>
     </section>
 
@@ -1383,6 +1384,9 @@ if (state.settings.reminders.enabled && (!pushOn() || !('Notification' in window
 
 applyTheme();
 render();
+
+// Hairline under the header once content scrolls beneath it.
+window.addEventListener('scroll', () => { $('.topbar').classList.toggle('scrolled', window.scrollY > 4); }, { passive: true });
 
 // Refresh "today" when the app returns to the foreground (e.g. the next morning).
 document.addEventListener('visibilitychange', () => {
