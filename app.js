@@ -4,7 +4,7 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.3.1';
+const APP_VERSION = '1.4.0';
 
 // Reminder server (Cloudflare Worker) and its public VAPID key.
 const REMINDER_API = 'https://water-reminders.skif-lucky.workers.dev';
@@ -223,30 +223,64 @@ function render() {
   if (tab === 'settings') view.innerHTML = renderSettings();
   bind(view);
   if (tab === 'stats') drawChart();
+  if (tab === 'today') animateGlass();
 }
 
 /* ============================================================
    Shared fragments
    ============================================================ */
-function ringHTML(total, size = 220) {
+// Glass that fills with water. Geometry in a 140×200 viewBox:
+// inner bottom at y=187, inner top at y=14 → 173 units of height.
+const GLASS_BOTTOM = 187, GLASS_H = 173;
+let glassShown = null; // fraction currently drawn, so the level animates from it
+const glassY = (f) => (f <= 0 ? GLASS_BOTTOM + 6 : GLASS_BOTTOM - clamp(f, 0, 1) * GLASS_H);
+const WAVE = 'M0,0 Q35,-7 70,0 T140,0 T210,0 T280,0 T350,0 T420,0 V200 H0 Z';
+
+function glassHTML(total) {
   const g = goal();
   const f = total / g;
-  const r = 92, c = 2 * Math.PI * r;
-  const off = c * (1 - clamp(f, 0, 1));
   const done = f >= 1;
+  const from = glassShown === null ? f : glassShown;
+  const ticks = [0.25, 0.5, 0.75].map((t) => {
+    const y = GLASS_BOTTOM - t * GLASS_H;
+    return `<line class="tick" x1="${108 - t * 10}" x2="${118 - t * 10}" y1="${y}" y2="${y}"/>`;
+  }).join('');
   return `
-    <div class="ring" style="width:${size}px;height:${size}px">
-      <svg viewBox="0 0 220 220" aria-hidden="true">
-        <circle class="track" cx="110" cy="110" r="${r}" fill="none" stroke-width="16"/>
-        <circle class="bar ${done ? 'done' : ''}" cx="110" cy="110" r="${r}" fill="none" stroke-width="16"
-          stroke-linecap="round" stroke-dasharray="${c}" stroke-dashoffset="${total > 0 ? off : c}"/>
+    <div class="glass-wrap">
+      <svg class="glass" viewBox="0 0 140 200" aria-hidden="true" data-level="${f}">
+        <defs>
+          <clipPath id="glassClip"><path d="M16,14 L33,182 Q34,187 39,187 L101,187 Q106,187 107,182 L124,14 Z"/></clipPath>
+        </defs>
+        <path class="glass-body" d="M16,14 L33,182 Q34,187 39,187 L101,187 Q106,187 107,182 L124,14 Z"/>
+        <g clip-path="url(#glassClip)">
+          <g class="water-level" style="transform:translateY(${glassY(from)}px)">
+            <g class="wave back"><path d="${WAVE}" transform="translate(-35 -2)"/></g>
+            <g class="wave front"><path d="${WAVE}"/></g>
+            ${f > 0.04 ? `<g class="bubbles">
+              <circle cx="48" cy="150" r="2.5"/><circle cx="72" cy="165" r="2"/><circle cx="92" cy="140" r="3"/>
+            </g>` : ''}
+          </g>
+        </g>
+        ${ticks}
+        <path class="glass-edge" d="M10,8 L28,184 Q30,194 39,194 L101,194 Q110,194 112,184 L130,8"/>
+        <path class="glass-shine" d="M24,22 L38,160"/>
       </svg>
-      <div class="ring-center">
+      <div class="glass-stats">
         <div class="ring-value tnum">${fmt(total)}</div>
         <div class="ring-unit">з ${fmt(g)} мл</div>
         <div class="ring-pct ${done ? 'done' : ''} tnum">${done ? '✓ ' : ''}${Math.round(f * 100)}%</div>
       </div>
     </div>`;
+}
+
+// After the view is rendered, move the water from its previous level to the new one.
+function animateGlass() {
+  const svg = $('.glass');
+  if (!svg) return;
+  const f = Number(svg.dataset.level);
+  const lvl = $('.water-level', svg);
+  glassShown = f;
+  requestAnimationFrame(() => requestAnimationFrame(() => { lvl.style.transform = `translateY(${glassY(f)}px)`; }));
 }
 
 function entryListHTML(list) {
@@ -284,7 +318,7 @@ function renderToday() {
 
   return `
     <section class="card hero">
-      ${ringHTML(total)}
+      ${glassHTML(total)}
       <div class="hero-sub">${sub}</div>
     </section>
 

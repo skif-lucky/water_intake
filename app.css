@@ -111,14 +111,28 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .small { font-size: 13px; }
 .hint { font-size: 13px; color: var(--text-3); margin: 8px 0 0; }
 
-/* Progress ring */
+/* Glass */
+.glass-wrap { display: flex; align-items: center; justify-content: center; gap: 22px; width: 100%; }
+.glass { width: 132px; height: 188px; flex: none; overflow: visible; }
+.glass-body { fill: color-mix(in srgb, var(--accent) 7%, transparent); }
+.glass-edge { fill: none; stroke: var(--text-3); stroke-width: 3; stroke-linejoin: round; stroke-linecap: round; opacity: 0.7; }
+.glass-shine { stroke: #fff; stroke-width: 4; stroke-linecap: round; opacity: 0.18; }
+.glass .tick { stroke: var(--text-3); stroke-width: 2; stroke-linecap: round; opacity: 0.45; }
+.water-level { transition: transform 0.9s cubic-bezier(.3,.8,.3,1); }
+.wave path { fill: var(--accent); }
+.wave.back path { opacity: 0.45; }
+.wave { animation: wave 3.2s linear infinite; }
+.wave.back { animation-duration: 5s; animation-direction: reverse; }
+@keyframes wave { from { transform: translateX(0); } to { transform: translateX(-140px); } }
+.bubbles circle { fill: #fff; opacity: 0; animation: bubble 3.6s ease-in infinite; }
+.bubbles circle:nth-child(2) { animation-delay: 1.2s; }
+.bubbles circle:nth-child(3) { animation-delay: 2.3s; }
+@keyframes bubble { 0% { transform: translateY(0); opacity: 0; } 15% { opacity: 0.5; } 100% { transform: translateY(-70px); opacity: 0; } }
+.glass-stats { display: flex; flex-direction: column; align-items: flex-start; min-width: 0; }
+.glass-stats .ring-pct { margin-top: 10px; }
+
+/* Progress numbers */
 .hero { display: flex; flex-direction: column; align-items: center; padding: 18px 16px 20px; }
-.ring { position: relative; width: 220px; height: 220px; }
-.ring svg { width: 100%; height: 100%; transform: rotate(-90deg); }
-.ring .track { stroke: var(--ring-track); }
-.ring .bar { stroke: var(--accent); transition: stroke-dashoffset 0.6s cubic-bezier(.2,.8,.2,1); }
-.ring .bar.done { stroke: var(--good); }
-.ring-center { position: absolute; inset: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; }
 .ring-value { font-size: 44px; font-weight: 750; letter-spacing: -0.03em; line-height: 1; }
 .ring-unit { font-size: 15px; color: var(--text-2); margin-top: 4px; }
 .ring-pct { margin-top: 8px; font-size: 14px; font-weight: 600; color: var(--accent); background: var(--accent-soft); border-radius: 999px; padding: 3px 10px; }
@@ -304,6 +318,7 @@ select.input { -webkit-appearance: none; appearance: none; padding-right: 28px;
 
 @media (prefers-reduced-motion: reduce) {
   * { transition: none !important; }
+  .wave, .bubbles circle { animation: none !important; }
 }
 
 /* Widget setup */
