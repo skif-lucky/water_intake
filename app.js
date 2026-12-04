@@ -4,7 +4,7 @@
    Storage
    ============================================================ */
 const KEY = 'water.v1';
-const APP_VERSION = '1.3.0';
+const APP_VERSION = '1.3.1';
 
 // Reminder server (Cloudflare Worker) and its public VAPID key.
 const REMINDER_API = 'https://water-reminders.skif-lucky.workers.dev';
@@ -674,7 +674,7 @@ function renderSettings() {
       <input type="file" id="importFile" accept="application/json,.json" hidden>
     </section>
 
-    <div class="footer">Вода · версія ${APP_VERSION}<br><button class="linkbtn" id="checkUpdate">Перевірити оновлення</button></div>`;
+    <div class="footer">Попий водички · версія ${APP_VERSION}<br><button class="linkbtn" id="checkUpdate">Перевірити оновлення</button></div>`;
 }
 
 function updateGoalFromNorm() {
@@ -1070,7 +1070,7 @@ async function enableReminders(input) {
   // Must be called straight from the tap — iOS rejects permission requests made later.
   const perm = await Notification.requestPermission();
   if (perm !== 'granted') {
-    return fail('Сповіщення заборонені.\n\nУвімкніть їх: Параметри iPhone → Сповіщення → Вода → «Дозволити сповіщення».');
+    return fail('Сповіщення заборонені.\n\nУвімкніть їх: Параметри iPhone → Сповіщення → Попий водички → «Дозволити сповіщення».');
   }
   state.settings.reminders.enabled = true;
   try {
@@ -1117,7 +1117,7 @@ function widgetCardHTML() {
   return `
     <section class="card">
       <h2>Віджет на головному екрані</h2>
-      <p class="hint" style="margin:0 0 10px">Кнопки для швидкого запису без відкривання застосунку — через стандартний застосунок iPhone «Команди». Записи підтягнуться, коли ви відкриєте «Воду».</p>
+      <p class="hint" style="margin:0 0 10px">Кнопки для швидкого запису без відкривання застосунку — через стандартний застосунок iPhone «Команди». Записи підтягнуться, коли ви відкриєте «Попий водички».</p>
       <div class="field">
         <label class="lbl" for="wDrink">Напій</label>
         <select id="wDrink" class="input">${state.drinks.map((d) => `<option value="${d.id}">${d.emoji} ${esc(d.name)}</option>`).join('')}</select>
@@ -1282,7 +1282,7 @@ function cloudCardHTML() {
 }
 
 async function shareCode() {
-  const text = `Вода — код відновлення: ${backupCode()}\n${location.origin}${location.pathname}`;
+  const text = `Попий водички — код відновлення: ${backupCode()}\n${location.origin}${location.pathname}`;
   if (navigator.share) { try { await navigator.share({ text }); return; } catch (e) { if (e.name === 'AbortError') return; } }
   copyText(text);
 }

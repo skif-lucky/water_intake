@@ -120,7 +120,7 @@ async function widget(url, env) {
   if (!validId(id)) return text('Невірне посилання віджета. Скопіюйте його ще раз у застосунку.', 400);
   const key = `user:${id}`;
   const u = await env.KV.get(key, 'json');
-  if (!u) return text('Відкрийте застосунок «Вода» один раз з інтернетом, а потім спробуйте знову.', 404);
+  if (!u) return text('Відкрийте застосунок «Попий водички» один раз з інтернетом, а потім спробуйте знову.', 404);
   const now = Date.now();
   const { day } = localParts(now, u.tz || 'Europe/Kyiv');
   if (u.day !== day) { u.day = day; u.total = 0; }
